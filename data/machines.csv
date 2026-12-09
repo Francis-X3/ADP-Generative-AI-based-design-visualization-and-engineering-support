@@ -1,0 +1,10 @@
+machine,process,x_mm,y_mm,z_mm,source,confirmed
+Bambu Lab X1C,3D printing,256,256,256,Manufacturer spec (build volume),no
+Bambu Lab H2D,3D printing,325,320,325,Manufacturer spec (single-nozzle build volume) - check exact model,no
+DMG MORI CMX 600 V,milling,600,560,510,Published spec of the standard machine (travel X/Y/Z),no
+DMU 50,milling,500,450,400,Published spec (travel X/Y/Z) - generation of the PTW machine unknown,no
+MEBAeco 335 DGA-1000,sawing,,,,Band saw for cutting stock to length - no fit check,no
+skyCUBE p class (3 kW Fiber Laser),laser cutting,1250,1250,150,FlowFactory materials sheet (sheet max 1250 x 1250 x 150 mm),no
+Wagner ID Booth,powder coating,,,,Coating booth - size unknown,no
+Wagner Sprint 2 MPS,powder coating,,,,Coating gun - size unknown,no
+HeatEvent Ovens,powder coating,,,,Curing oven - size unknown,no

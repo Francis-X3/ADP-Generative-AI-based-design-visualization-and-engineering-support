@@ -1,0 +1,6 @@
+# Only needed for ingest.py (drawings). Docling is large; install when needed.
+docling
+pypdfium2
+ezdxf
+pillow
+openai>=1.0

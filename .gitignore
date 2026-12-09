@@ -1,0 +1,8 @@
+# Installed packages: recreate with  pip install -r requirements.txt
+.venv/
+__pycache__/
+*.pyc
+
+# Personal chat sessions (chat, design, log) and downloaded Piper voices
+sessions/
+voices/

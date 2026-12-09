@@ -1,0 +1,28 @@
+category,material,size,equipment,notes
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),10 x 10 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),6 x 25 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),10 x 25 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),20 x 35 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),15 x 25 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),10 x 50 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),25 x 25 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),25 x 60 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),15 x 45 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),25 x 40 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),50 x 50 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),80 x 80 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),20 x 50 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),15 x 80 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Raw Stock (Profiles),Aluminium Alloy EN AW-2007 (AlCuMgPb / 3.1645),20 x 25 mm profile (L=3m),"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50","Primary milling material in stock [p. 43, 44]"
+Machining Metals,Structural Steel (Baustahl),Various profiles/blanks,"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50",Suitable with proper tooling [p. 44]
+Machining Metals,Stainless Steel (Edelstahl),Various profiles/blanks,"MEBAeco 335 DGA-1000, DMG MORI CMX 600 V, DMU 50",Suitable with proper tooling [p. 44]
+Laser Materials,Structural Steel & Carbon Steel,Sheet max 1250 x 1250 x 150 mm,skyCUBE p class (3 kW Fiber Laser),"Cut speed up to 55 m/min, precision 0.1mm [p. 42, 44]"
+Laser Materials,Stainless Steel & Tool Steel,Sheet max 1250 x 1250 x 150 mm,skyCUBE p class (3 kW Fiber Laser),"Cut speed up to 55 m/min, precision 0.1mm [p. 42, 44]"
+Laser Materials,"Non-Ferrous Metals (Aluminium, Brass, Copper, Titanium, Nickel)",Sheet max 1250 x 1250 x 150 mm,skyCUBE p class (3 kW Fiber Laser),High reflectivity metals cuttable via fiber laser [p. 44]
+Laser Materials,"Plastics (PC, PA, PE, PP, ABS)",Sheet max 1250 x 1250 x 150 mm,skyCUBE p class (3 kW Fiber Laser),Laser processing compatible plastics [p. 44]
+Laser Materials,"Inorganics (Silicon, Ceramics, Semiconductors)",Sheet max 1250 x 1250 x 150 mm,skyCUBE p class (3 kW Fiber Laser),Non-metallic inorganic substrates [p. 44]
+Additive Filaments,PLA (Polylactic Acid),Spool (1.75 mm),"Bambu Lab X1C, Bambu Lab H2D",Standard prototyping filament [p. 43]
+Additive Filaments,PETG / ASA / ABS/ TPU,Spool (1.75 mm),"Bambu Lab X1C, Bambu Lab H2D",Technical & engineering thermoplastics [p. 43]
+Additive Filaments,Nylon (Polyamide),Spool (1.75 mm),"Bambu Lab X1C, Bambu Lab H2D",Requires hardened nozzle for abrasive blends [p. 43]
+Additive Filaments,"Fiber-Reinforced Materials (e.g., Carbon Fiber)",Spool (1.75 mm),"Bambu Lab X1C, Bambu Lab H2D",Requires hardened steel nozzles [p. 43]
+Coating Powder,"Powder Paint (Standard: Red, Green, White, Blue, Black)",Bulk powder,"Wagner ID Booth, Wagner Sprint 2 MPS, HeatEvent Ovens","Cured at 220°C in HeatEvent ovens [p. 42, 43, 44]"

@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "note": "PLACEHOLDER floor plan modelled on the sketch. Replace positions and sizes with the real PTW workshop (units: metres from the top-left corner of the hall). machine_id must match machines.json.",
+  "hall": {"width_m": 30, "depth_m": 20, "name": "PTW workshop (placeholder layout)"},
+  "zones": [
+    {"name": "Additive / laser", "x": 1, "y": 1.5, "w": 28, "h": 5},
+    {"name": "Milling",          "x": 1, "y": 7.5, "w": 28, "h": 5},
+    {"name": "Turning",          "x": 1, "y": 13.5, "w": 28, "h": 5}
+  ],
+  "stations": [
+    {"machine_id": "fdm_01",      "label": "3D printer",    "x": 2,  "y": 2.5,  "w": 4, "h": 3},
+    {"machine_id": "laser_01",    "label": "Laser cutter",  "x": 14, "y": 2.5,  "w": 5, "h": 3},
+    {"machine_id": "cmx600v",     "label": "DMG MORI CMX 600 V", "x": 2, "y": 8.5, "w": 7, "h": 3},
+    {"machine_id": "cnc_mill_01", "label": "3-axis mill",   "x": 18, "y": 8.5,  "w": 6, "h": 3},
+    {"machine_id": "lathe_01",    "label": "CNC lathe",     "x": 14, "y": 14.5, "w": 6, "h": 3}
+  ]
+}

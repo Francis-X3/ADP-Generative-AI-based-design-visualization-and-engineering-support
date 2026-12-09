@@ -1,0 +1,8 @@
+ollama
+pydantic>=2
+langgraph
+langgraph-checkpoint-sqlite
+langchain-ollama
+ipykernel
+streamlit
+pandas

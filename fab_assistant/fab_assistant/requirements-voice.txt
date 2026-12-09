@@ -1,0 +1,2 @@
+# Optional: speech input (voice.py). Whisper model downloads on first use.
+faster-whisper

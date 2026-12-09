@@ -1,0 +1,201 @@
+{
+  "schema_version": "1.0",
+  "facility": "PTW TU Darmstadt (demo database)",
+  "machines": [
+    {
+      "id": "fdm_01",
+      "name": "FILL IN: printer brand and model",
+      "process": "fdm_printing",
+      "data_status": "real",
+      "source": "FILL IN: datasheet URL and own calibration print",
+      "available": true,
+      "requires_supervision": false,
+      "work_envelope_mm": {
+        "x": null,
+        "y": null,
+        "z": null
+      },
+      "materials": [
+        "FILL IN, e.g. PLA",
+        "PETG"
+      ],
+      "tolerance_mm": null,
+      "min_feature_mm": null,
+      "process_params": {
+        "nozzle_mm": null,
+        "layer_height_mm": {
+          "min": null,
+          "max": null
+        },
+        "min_wall_mm": null,
+        "hole_clearance_mm": null,
+        "max_overhang_deg": null,
+        "max_bridge_mm": null
+      },
+      "design_rules": [
+        "Overhangs steeper than max_overhang_deg need supports",
+        "Holes print undersized; add hole_clearance_mm",
+        "Parts are weakest between layers; orient so main load runs along layers"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "laser_01",
+      "name": "Example CO2 laser cutter",
+      "process": "laser_cutting",
+      "data_status": "placeholder",
+      "source": "Example values for the demo only. Replace with PTW data.",
+      "available": true,
+      "requires_supervision": true,
+      "work_envelope_mm": {
+        "x": 600,
+        "y": 400
+      },
+      "materials": [
+        "acrylic",
+        "plywood",
+        "MDF",
+        "cardboard"
+      ],
+      "tolerance_mm": 0.1,
+      "min_feature_mm": 1.0,
+      "process_params": {
+        "max_thickness_mm": {
+          "acrylic": 8,
+          "plywood": 6,
+          "MDF": 6,
+          "cardboard": 3
+        },
+        "kerf_mm": 0.15
+      },
+      "design_rules": [
+        "Only flat 2D parts of constant thickness",
+        "No metals",
+        "No PVC (releases toxic gas)",
+        "Compensate kerf for press fits"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "cnc_mill_01",
+      "name": "Example 3-axis CNC mill",
+      "process": "cnc_milling",
+      "data_status": "placeholder",
+      "source": "Example values for the demo only. Replace with PTW data.",
+      "available": true,
+      "requires_supervision": true,
+      "work_envelope_mm": {
+        "x": 400,
+        "y": 300,
+        "z": 250
+      },
+      "materials": [
+        "aluminium",
+        "POM",
+        "brass",
+        "mild steel"
+      ],
+      "tolerance_mm": 0.05,
+      "min_feature_mm": 1.0,
+      "process_params": {
+        "axes": 3,
+        "tool_diameters_mm": [
+          2,
+          3,
+          4,
+          6,
+          8,
+          10,
+          12
+        ],
+        "min_inside_corner_radius_mm": 1.0,
+        "max_depth_to_tool_diameter": 3,
+        "spindle_rpm_max": 12000,
+        "feed_max_mm_min": 3000
+      },
+      "design_rules": [
+        "Inside vertical corners need a radius of at least half the tool diameter",
+        "No undercuts on a 3-axis machine without extra setups",
+        "Deep narrow pockets limited by max_depth_to_tool_diameter",
+        "Each side machined needs a separate setup"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "lathe_01",
+      "name": "Example CNC lathe",
+      "process": "cnc_turning",
+      "data_status": "placeholder",
+      "source": "Example values for the demo only. Replace with PTW data.",
+      "available": true,
+      "requires_supervision": true,
+      "work_envelope_mm": {
+        "max_diameter": 200,
+        "max_length": 500
+      },
+      "materials": [
+        "aluminium",
+        "POM",
+        "brass",
+        "mild steel",
+        "stainless steel"
+      ],
+      "tolerance_mm": 0.02,
+      "min_feature_mm": 0.5,
+      "process_params": {
+        "bar_stock_diameters_mm": [
+          10,
+          12,
+          16,
+          20,
+          25,
+          30,
+          40,
+          50
+        ],
+        "spindle_rpm_max": 4000,
+        "tailstock": true,
+        "chuck_grip_length_mm": 40
+      },
+      "design_rules": [
+        "Only rotationally symmetric parts (shafts, pins, bushings, spacers)",
+        "Very long slender parts deflect; keep length/diameter moderate or use tailstock",
+        "Choose a stock diameter slightly above the largest part diameter"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "cmx600v",
+      "name": "DMG MORI CMX 600 V",
+      "process": "cnc_milling",
+      "data_status": "real",
+      "source": "Published specifications of the standard machine (used-machine listings). Confirm options of the PTW machine.",
+      "available": true,
+      "requires_supervision": true,
+      "work_envelope_mm": {
+        "x": 600,
+        "y": 560,
+        "z": 510
+      },
+      "materials": [
+        "aluminium",
+        "steel",
+        "stainless",
+        "POM"
+      ],
+      "tolerance_mm": null,
+      "min_feature_mm": null,
+      "process_params": {
+        "axes": 3,
+        "spindle_rpm_max": 12000,
+        "spindle_power_kw": 13,
+        "feed_max_mm_min": null
+      },
+      "design_rules": [
+        "Inside vertical corners need a radius of at least half the tool diameter",
+        "No undercuts without extra setups"
+      ],
+      "notes": ""
+    }
+  ]
+}

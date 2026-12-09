@@ -1,0 +1,2 @@
+# Shell scripts run on WS2 (Linux): always keep Linux line endings
+*.sh text eol=lf

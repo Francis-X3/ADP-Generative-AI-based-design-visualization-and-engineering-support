@@ -1,0 +1,6 @@
+# Optional: concept illustrations (imagegen.py). Large download.
+torch
+diffusers
+transformers
+accelerate
+safetensors

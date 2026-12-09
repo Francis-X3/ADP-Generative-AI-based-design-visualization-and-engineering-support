@@ -1,0 +1,95 @@
+"""Self-check for the spec specialist and the audit loop, with fake models.
+Run: python test_agents.py"""
+import io
+import json
+import urllib.request
+
+from core.agents import write_spec
+from core.schemas import Spec
+from core.state import Project
+
+replies = []          # canned answers, in the order the models are called
+
+
+def fake_urlopen(request, timeout):
+    model = json.loads(request.data)["model"]
+    expected, content = replies.pop(0)
+    assert model == expected, f"expected a call to {expected}, got {model}"
+    return io.BytesIO(json.dumps({"message": {"role": "assistant", "content": content}}).encode())
+
+
+urllib.request.urlopen = fake_urlopen
+QWEN, GEMMA = "qwen3:32b", "gemma3:12b"
+
+
+def spec(**fields) -> str:
+    """A spec answer as Qwen would send it: every field missing unless given here."""
+    return json.dumps({n: fields.get(n, {"status": "missing"}) for n in Spec.model_fields})
+
+
+mount = {"value": "camera mount", "status": "given", "evidence": "a mount for my GoPro"}
+petg = {"value": "3D print, PETG", "status": "given", "evidence": "Print it in PETG"}
+gopro = {"value": 120, "unit": "g", "status": "estimated", "evidence": "a GoPro weighs about 120 g"}
+
+# 1. First spec: code rejects an invented quote, Gemma disagrees once, then agrees.
+p = Project(id="agents-test")
+talk = [{"role": "user", "content": "I need a mount for my GoPro. Print it in PETG please."}]
+replies += [
+    (QWEN, spec(part_type={**mount, "evidence": "user wants a GoPro cage"}, made_with=petg)),  # invented quote
+    (QWEN, spec(part_type=mount, made_with=petg)),                                            # code check passes
+    (GEMMA, "DISAGREE\nThe GoPro's mass can be estimated, it should not be missing."),
+    (QWEN, spec(part_type=mount, made_with=petg, carried_mass=gopro)),
+    (GEMMA, "AGREE\nAll values match the conversation."),
+]
+report = write_spec(talk, p)
+assert not replies, "not every expected model call happened"
+assert [e.action for e in p.log if e.action in ("reject", "disagree", "agree")] == ["reject", "disagree", "agree"]
+assert p.sections["spec"]["carried_mass"]["value"] == 120
+assert "connects_to" in report and "quantity" in report and "disagrees" not in report
+first_version = p.version
+
+# 2. An incomplete spec can't be approved.
+try:
+    p.approve("spec")
+    raise AssertionError("spec with missing fields was approved")
+except ValueError as error:
+    assert "load_case" in str(error)
+
+# 3. A complete spec is approved; then the user changes one detail:
+#    only that field becomes a new version, and the spec needs re-approval.
+said = ("I need a camera mount for my GoPro Hero 11 on my 5 inch quad frame. It must survive crashes. "
+        "Print 2 in PETG, at most 40 x 40 x 30 mm. It weighs 154 g. Keep it under 30 g.")
+full = {"part_type": {"value": "camera mount", "status": "given", "evidence": "camera mount"},
+        "connects_to": {"value": "5 inch quad frame", "status": "given", "evidence": "my 5 inch quad frame"},
+        "holds": {"value": "GoPro Hero 11", "status": "given", "evidence": "my GoPro Hero 11"},
+        "load_case": {"value": "crashes", "status": "given", "evidence": "It must survive crashes"},
+        "made_with": {"value": "3D print, PETG", "status": "given", "evidence": "in PETG"},
+        "carried_mass": {"value": 154, "unit": "g", "status": "given", "evidence": "It weighs 154 g"},
+        "mass_limit": {"value": 30, "unit": "g", "status": "given", "evidence": "Keep it under 30 g"},
+        "size_limit": {"value": [40, 40, 30], "unit": "mm", "status": "given", "evidence": "at most 40 x 40 x 30 mm"},
+        "quantity": {"value": 2, "status": "given", "evidence": "Print 2"}}
+r = Project(id="complete")
+talk = [{"role": "user", "content": said}]
+replies += [(QWEN, spec(**full)), (GEMMA, "AGREE")]
+assert "missing" not in write_spec(talk, r)
+r.approve("spec")
+complete_version = r.version
+talk += [{"role": "assistant", "content": "Anything else?"},
+         {"role": "user", "content": "actually print 4 in PETG"}]
+replies += [(QWEN, spec(**{**full, "quantity": {"value": 4, "status": "given", "evidence": "print 4"}})),
+            (GEMMA, "AGREE")]
+write_spec(talk, r)
+assert r.version == complete_version + 1, "only the one changed field should be a new version"
+assert r.status["spec"] == "needs_recheck"
+
+# 4. A specialist that never passes the code check: refused, and nothing is written.
+q = Project(id="refused")
+replies += [(QWEN, spec(quantity={"value": 0, "status": "given", "evidence": "zero"}))] * 4
+try:
+    write_spec(talk, q)
+    raise AssertionError("invalid spec was accepted")
+except RuntimeError as error:
+    assert "code check" in str(error)
+assert q.sections["spec"] == {} and q.version == 0
+
+print(f"ok: reject -> disagree -> agree, update = 1 new version, invalid spec refused. Report: {report}")

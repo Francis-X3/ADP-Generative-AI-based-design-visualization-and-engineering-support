@@ -1,0 +1,12 @@
+material,density_g_cm3,price_eur_kg,source,as_of
+PLA,1.24,25,"Density: typical filament datasheets. Price: approx. typical German retail, 1 kg spool (not verified)",2026-12
+PETG,1.27,25,"Density: typical filament datasheets. Price: approx. typical German retail, 1 kg spool (not verified)",2026-12
+ASA,1.07,30,"Density: typical filament datasheets. Price: approx. typical German retail, 1 kg spool (not verified)",2026-12
+ABS,1.04,25,"Density: typical filament datasheets. Price: approx. typical German retail, 1 kg spool (not verified)",2026-12
+TPU,1.21,35,"Density: typical filament datasheets. Price: approx. typical German retail, 1 kg spool (not verified)",2026-12
+Nylon,1.14,50,"Density: typical PA filament datasheets. Price: approx. typical German retail, 1 kg spool (not verified)",2026-12
+Carbon Fiber,1.20,70,"Density: typical PA-CF / PETG-CF datasheets. Price: approx. typical German retail, 1 kg spool (not verified)",2026-12
+EN AW-2007,2.85,12,"Density: EN AW-2007 material datasheets. Price: approx. small-quantity bar stock retail (not verified)",2026-12
+Structural Steel,7.85,4,"Density: standard value for S235. Price: approx. small-quantity retail (not verified)",2026-12
+Stainless Steel,7.90,8,"Density: standard value for 1.4301. Price: approx. small-quantity retail (not verified)",2026-12
+Aluminium,2.70,10,"Density: pure/sheet aluminium standard value. Price: approx. sheet retail (not verified)",2026-12

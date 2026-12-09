@@ -1,0 +1,78 @@
+{
+  "schema_version": "2.0",
+  "note": "ALL cutting data are PLACEHOLDER starting values for the demo, chosen to illustrate the calculation. Replace with the tool manufacturer's catalogue values before machining.",
+  "materials": {
+    "aluminium": {
+      "matches": ["aluminium", "aluminum", "6060", "6061", "6082", "7075", "alu"],
+      "notes": ["Soft and tends to stick to the cutting edge: use sharp, polished tools with large chip space",
+                "Use flood coolant or air blast to clear chips"]
+    },
+    "stainless_austenitic": {
+      "matches": ["304", "316", "310", "321", "austenitic", "stainless"],
+      "notes": ["Work hardens: keep depth of cut and feed large enough to cut beneath the hardened layer; never let the tool rub",
+                "Poor heat conduction: use generous coolant",
+                "Leave enough stock for a real finishing cut"]
+    },
+    "POM": {
+      "matches": ["pom", "acetal", "delrin"],
+      "notes": ["Sharp tools; avoid melting by keeping the feed up"]
+    }
+  },
+  "tools": [
+    {
+      "id": "em_10_carbide_3f_alu", "type": "end_mill", "diameter_mm": 10, "flutes": 3,
+      "tool_material": "solid carbide, polished, uncoated", "operations": ["pocket", "slot", "contour", "face_mill"],
+      "compatible_processes": ["milling"], "data_status": "placeholder", "source": "FILL IN: catalogue page",
+      "cutting_data": {
+        "aluminium": {"vc_m_min": [250, 450], "fz_mm": [0.04, 0.08]},
+        "POM": {"vc_m_min": [150, 300], "fz_mm": [0.05, 0.10]}
+      }
+    },
+    {
+      "id": "em_6_carbide_3f_alu", "type": "end_mill", "diameter_mm": 6, "flutes": 3,
+      "tool_material": "solid carbide, polished, uncoated", "operations": ["pocket", "slot", "contour"],
+      "compatible_processes": ["milling"], "data_status": "placeholder", "source": "FILL IN: catalogue page",
+      "cutting_data": {
+        "aluminium": {"vc_m_min": [250, 450], "fz_mm": [0.03, 0.06]},
+        "POM": {"vc_m_min": [150, 300], "fz_mm": [0.04, 0.08]}
+      }
+    },
+    {
+      "id": "drill_5_carbide", "type": "drill", "diameter_mm": 5, "flutes": 2,
+      "tool_material": "solid carbide", "operations": ["drill"],
+      "compatible_processes": ["milling"], "data_status": "placeholder", "source": "FILL IN: catalogue page",
+      "cutting_data": {
+        "aluminium": {"vc_m_min": [100, 200], "fz_mm": [0.05, 0.10]},
+        "stainless_austenitic": {"vc_m_min": [40, 70], "fz_mm": [0.04, 0.08]}
+      }
+    },
+    {
+      "id": "insert_cnmg_r08_M", "type": "turning_insert", "description": "80 deg rhombic insert, 0.8 mm nose radius, coated carbide graded for ISO M (stainless), stainless chipbreaker",
+      "operations": ["rough_turn"], "compatible_processes": ["turning"],
+      "data_status": "placeholder", "source": "FILL IN: catalogue page",
+      "cutting_data": {
+        "stainless_austenitic": {"vc_m_min": [130, 210], "f_mm_rev": [0.15, 0.35], "ap_max_mm": 2.5},
+        "aluminium": {"vc_m_min": [300, 800], "f_mm_rev": [0.15, 0.40], "ap_max_mm": 4.0}
+      }
+    },
+    {
+      "id": "insert_vbmt_r04_M", "type": "turning_insert", "description": "35 deg insert, 0.4 mm nose radius, coated carbide graded for ISO M, finishing geometry",
+      "operations": ["finish_turn"], "compatible_processes": ["turning"],
+      "data_status": "placeholder", "source": "FILL IN: catalogue page",
+      "cutting_data": {
+        "stainless_austenitic": {"vc_m_min": [160, 240], "f_mm_rev": [0.06, 0.22], "ap_max_mm": 0.8},
+        "aluminium": {"vc_m_min": [300, 900], "f_mm_rev": [0.05, 0.20], "ap_max_mm": 1.0}
+      }
+    },
+    {
+      "id": "insert_groove_3mm_M", "type": "grooving_insert", "insert_width_mm": 3, "max_groove_depth_mm": 12,
+      "description": "3 mm grooving insert, coated carbide graded for ISO M",
+      "operations": ["groove"], "compatible_processes": ["turning"],
+      "data_status": "placeholder", "source": "FILL IN: catalogue page",
+      "cutting_data": {
+        "stainless_austenitic": {"vc_m_min": [60, 140], "f_mm_rev": [0.04, 0.12]},
+        "aluminium": {"vc_m_min": [200, 500], "f_mm_rev": [0.05, 0.15]}
+      }
+    }
+  ]
+}
