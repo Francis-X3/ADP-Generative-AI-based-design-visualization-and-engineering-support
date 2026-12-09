@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # One-time setup of the design assistant on WS2, inside your home folder only (no sudo).
-# Run on WS2:  bash ~/ptw-design-agent/deploy/setup_ws2.sh      Then start with: bash deploy/start_app.sh
+# Run on WS2 inside the cloned folder:  bash deploy/setup_ws2.sh      Then start with: bash deploy/start_app.sh
 set -euo pipefail
 
-APP=~/ptw-design-agent
+APP="$(cd "$(dirname "$0")/.." && pwd)"   # the folder this copy lives in, wherever it was cloned
 # Use the lab's Ollama program, but our own port and model folder (shared Ollama on 11434 stays untouched).
 export OLLAMA_HOST=127.0.0.1:11500
 export OLLAMA_MODELS=~/ptw-ollama/models
