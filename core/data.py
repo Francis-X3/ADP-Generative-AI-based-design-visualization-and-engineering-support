@@ -1,8 +1,8 @@
 """Lab data that agents and code checks look up. Three CSV files in data/, editable in Excel:
   flowfactory_materials.csv  copied 1:1 from the FlowFactory sheet (the real lab data)
   machines.csv               machine sizes from manufacturer specs; confirmed=no until checked against FlowFactory
-  reference.csv              density and price per material: reference values, NOT FlowFactory
-  hardware.csv               screws, nuts, inserts, standoffs: approx. values, NOT FlowFactory
+  reference.csv              density per material: reference values, NOT FlowFactory
+  hardware.csv               screws, nuts, inserts, standoffs (mass): approx. values, NOT FlowFactory
 Agents never invent these numbers: code looks them up and calculates.
 Quick check after editing a file:  python -m core.data
 """
@@ -21,7 +21,7 @@ PROCESS_WORDS = {"3D printing": ("print", "fdm", "3d"), "milling": ("mill", "cnc
                  "laser cutting": ("laser",), "powder coating": ("coat", "powder")}
 
 
-# FlowFactory materials that need no density/price: not used for drone parts, or a finish, not a part.
+# FlowFactory materials that need no density: not used for drone parts, or a finish, not a part.
 NO_REFERENCE = {"Inorganics (Silicon, Ceramics, Semiconductors)",
                 "Powder Paint (Standard: Red, Green, White, Blue, Black)"}
 
@@ -62,15 +62,38 @@ def machines() -> dict[str, dict]:
 
 @lru_cache(maxsize=1)
 def reference() -> list[dict]:
-    return [{**row, "density_g_cm3": float(row["density_g_cm3"]), "price_eur_kg": float(row["price_eur_kg"])}
-            for row in _read("reference.csv")]
+    return [{**row, "density_g_cm3": float(row["density_g_cm3"])} for row in _read("reference.csv")]
 
 
 @lru_cache(maxsize=1)
 def hardware() -> dict[str, dict]:
     """Screws, nuts, inserts, standoffs the BOM may use, by id (e.g. 'screw_m3x8')."""
-    return {row["id"]: {**row, "mass_g": float(row["mass_g"]), "price_eur": float(row["price_eur"])}
-            for row in _read("hardware.csv")}
+    return {row["id"]: {**row, "mass_g": float(row["mass_g"])} for row in _read("hardware.csv")}
+
+
+@lru_cache(maxsize=1)
+def configurations() -> dict[str, dict]:
+    """Drone types for Level 0 of the BOM tree, by type (e.g. 'quadplane'). From research, not verified."""
+    return {row["type"]: {**row, "components": [c.strip() for c in row["components"].split(";")]}
+            for row in _read("configurations.csv")}
+
+
+@lru_cache(maxsize=1)
+def mounting_patterns() -> list[dict]:
+    """Common hole patterns per kind and size class. Looked up by the spec specialist; the user confirms."""
+    return _read("mounting_patterns.csv")
+
+
+@lru_cache(maxsize=1)
+def load_cases() -> dict[str, dict]:
+    """The load-case menu: case -> load factor (times the carried weight). Rules of thumb, not verified."""
+    return {r["case"]: {**r, "factor": float(r["factor"])} for r in _read("load_cases.csv")}
+
+
+@lru_cache(maxsize=1)
+def bought_kinds() -> set[str]:
+    """Every kind a 'buy' box in the BOM tree may have: electronics etc. plus the hardware catalog's kinds."""
+    return {r["kind"] for r in _read("components.csv")} | {h["kind"] for h in hardware().values()}
 
 
 def find(text: str) -> list[dict]:
@@ -106,18 +129,14 @@ def fits(size_mm: list[float], machine: str) -> bool | None:
 
 
 def material_data(text: str) -> dict | None:
-    """Density and price for the first reference material named in the text."""
+    """Density for the first reference material named in the text."""
     return next((r for r in reference() if _words(text, r["material"])), None)
 
 
-def mass_and_cost(volume_cm3: float, text: str) -> dict | None:
-    """Mass (g) and material cost (EUR) of a part, from its volume and the reference table."""
+def mass(volume_cm3: float, text: str) -> float | None:
+    """Mass (g) of a part from its volume and the reference density; None if the material is unknown."""
     ref = material_data(text)
-    if not ref:
-        return None
-    grams = volume_cm3 * ref["density_g_cm3"]
-    return {"material": ref["material"], "grams": round(grams, 1),
-            "cost_eur": round(grams / 1000 * ref["price_eur_kg"], 2), "source": ref["source"]}
+    return round(volume_cm3 * ref["density_g_cm3"], 1) if ref else None
 
 
 def profiles() -> list[tuple[float, float]]:
@@ -128,16 +147,19 @@ def profiles() -> list[tuple[float, float]]:
 
 def validate() -> list[str]:
     """Problems in the CSV files, as sentences. Run after every edit."""
-    problems = [f"reference.csv: {r['material']} needs a density and price above 0"
-                for r in reference() if r["density_g_cm3"] <= 0 or r["price_eur_kg"] <= 0]
-    problems += [f"hardware.csv: {h['id']} needs a mass and price above 0"
-                 for h in hardware().values() if h["mass_g"] <= 0 or h["price_eur"] <= 0]
+    problems = [f"reference.csv: {r['material']} needs a density above 0"
+                for r in reference() if r["density_g_cm3"] <= 0]
+    problems += [f"hardware.csv: {h['id']} needs a mass above 0" for h in hardware().values() if h["mass_g"] <= 0]
+    problems += [f"configurations.csv: {t} needs hover yes/no, cruise low/high, a source and components"
+                 for t, c in configurations().items()
+                 if c["hover"] not in ("yes", "no") or c["cruise"] not in ("low", "high")
+                 or not c["source"] or len(c["components"]) < 3]
     for row in materials():
         problems += [f"machines.csv: FlowFactory names {m!r}, but it is not listed"
                      for m in row["machines"] if m not in machines()]
         if row["material"] not in NO_REFERENCE and not material_data(row["material"]) \
                 and not any(material_data(n) for n in names(row["material"])):
-            problems.append(f"reference.csv: no density/price for FlowFactory material {row['material']!r}")
+            problems.append(f"reference.csv: no density for FlowFactory material {row['material']!r}")
     return problems
 
 

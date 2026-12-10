@@ -35,8 +35,7 @@ assert printed["machine"] == "Bambu Lab X1C" and printed["part_g"] == 11.4      
 assert printed["hardware_g"] == 2.5 and printed["recommended"]
 assert milled["machine"] == "DMG MORI CMX 600 V" and milled["part_g"] == 25.7  # 9 cm3 x 2.85 g/cm3 = 25.65
 assert milled["stock"] == "25 x 40 mm profile, 43 mm long"                     # smallest profile that fits
-assert milled["material_eur"] > printed["material_eur"]                        # you pay for the whole bar piece
-assert milled["order_eur"] == round(milled["total_eur"] * 2, 2)                # quantity 2 from the spec
+assert "total_eur" not in milled and "order_eur" not in printed                 # cost removed (2026-12-10)
 assert "part_g" not in laser and laser["reason"] == "the part is 3D, not flat"  # impossible: no numbers
 assert stock_profile([90, 90, 90]) is None                                     # nothing that big in stock
 
@@ -54,7 +53,7 @@ for word in ("screw_m6x8", "no 'PETG'", "needs strength", "exactly one entry", "
              "volume_cm3", "recommended"):
     assert any(word in e for e in errors), (word, errors)
 
-print(f"ok: form, comparison (print {printed['total_eur']} EUR vs milled {milled['total_eur']} EUR per piece), "
+print(f"ok: form, comparison (print {printed['total_g']} g vs milled {milled['total_g']} g per piece), "
       f"{len(errors)} rule errors caught")
 
 # 'Not possible' must be about the shape, not the user's material or hardware (seen in a real run).

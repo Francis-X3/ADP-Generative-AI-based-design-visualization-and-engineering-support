@@ -9,10 +9,12 @@ from core.schemas import Spec
 from core.state import Project
 
 replies = []          # canned answers, in the order the models are called
+sent = []             # what was sent to the models
 
 
 def fake_urlopen(request, timeout):
-    model = json.loads(request.data)["model"]
+    sent.append(json.loads(request.data))
+    model = sent[-1]["model"]
     expected, content = replies.pop(0)
     assert model == expected, f"expected a call to {expected}, got {model}"
     return io.BytesIO(json.dumps({"message": {"role": "assistant", "content": content}}).encode())
@@ -33,6 +35,7 @@ gopro = {"value": 120, "unit": "g", "status": "estimated", "evidence": "a GoPro 
 
 # 1. First spec: code rejects an invented quote, Gemma disagrees once, then agrees.
 p = Project(id="agents-test")
+p.status.update(config="approved", tree="approved")   # the stages before the spec are done
 talk = [{"role": "user", "content": "I need a mount for my GoPro. Print it in PETG please."}]
 replies += [
     (QWEN, spec(part_type={**mount, "evidence": "user wants a GoPro cage"}, made_with=petg)),  # invented quote
@@ -58,20 +61,29 @@ except ValueError as error:
 # 3. A complete spec is approved; then the user changes one detail:
 #    only that field becomes a new version, and the spec needs re-approval.
 said = ("I need a camera mount for my GoPro Hero 11 on my 5 inch quad frame. It must survive crashes. "
-        "Print 2 in PETG, at most 40 x 40 x 30 mm. It weighs 154 g. Keep it under 30 g.")
+        "Print 2 in PETG, at most 40 x 40 x 30 mm. It weighs 154 g. Keep it under 30 g. "
+        "It uses the GoPro 3-prong mount.")
 full = {"part_type": {"value": "camera mount", "status": "given", "evidence": "camera mount"},
         "connects_to": {"value": "5 inch quad frame", "status": "given", "evidence": "my 5 inch quad frame"},
         "holds": {"value": "GoPro Hero 11", "status": "given", "evidence": "my GoPro Hero 11"},
-        "load_case": {"value": "crashes", "status": "given", "evidence": "It must survive crashes"},
+        "load_case": {"value": ["crash"], "status": "given", "evidence": "It must survive crashes"},
+        "mounting": {"value": "3-prong GoPro mount, M5", "status": "given", "evidence": "GoPro 3-prong mount"},
+        "key_dimensions": {"value": [{"name": "prong gap", "value": 3.2, "unit": "mm", "tolerance": ""},
+                                     {"name": "bolt hole", "value": 5.2, "unit": "mm", "tolerance": ""}],
+                           "status": "estimated", "evidence": "GoPro mount standard"},
         "made_with": {"value": "3D print, PETG", "status": "given", "evidence": "in PETG"},
         "carried_mass": {"value": 154, "unit": "g", "status": "given", "evidence": "It weighs 154 g"},
         "mass_limit": {"value": 30, "unit": "g", "status": "given", "evidence": "Keep it under 30 g"},
         "size_limit": {"value": [40, 40, 30], "unit": "mm", "status": "given", "evidence": "at most 40 x 40 x 30 mm"},
         "quantity": {"value": 2, "status": "given", "evidence": "Print 2"}}
 r = Project(id="complete")
+r.status.update(config="approved", tree="approved")   # the stages before the spec are done
 talk = [{"role": "user", "content": said}]
 replies += [(QWEN, spec(**full)), (GEMMA, "AGREE")]
-assert "missing" not in write_spec(talk, r)
+assert "missing" not in write_spec(talk, r, level="Engineer")
+assert r.sections["spec"]["design_load"]["value"] == 15.1                  # code: 154 g x 9.81 x 10 (crash)
+assert "User level: Engineer" in sent[-2]["messages"][0]["content"]       # level rules reach the specialist
+assert "stack 30.5x30.5: 30.5 x 30.5 mm, M3" in sent[-2]["messages"][-1]["content"]   # the patterns list
 r.approve("spec")
 complete_version = r.version
 talk += [{"role": "assistant", "content": "Anything else?"},

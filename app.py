@@ -13,22 +13,21 @@ from pathlib import Path
 import streamlit as st
 
 from core.agents import read_images
+from core.levels import LEVELS
 from core.llm import speak, transcribe
 from core.orchestrator import respond
+from core.schemas import Spec, to_confirm
 from core.state import Project
-from views import show_bom, show_call_log, show_field, show_timeline
+from views import show_bom, show_call_log, show_config, show_field, show_timeline, show_tree
 
 st.set_page_config(page_title="PTW Design Assistant", layout="wide")
 ROOT = Path("sessions")
-STAGES = {"spec": "Specification", "bom": "Bill of materials"}
+# "bom" is v1's method comparison until the process specialist replaces it (step e).
+STAGES = {"config": "Configuration", "tree": "BOM tree", "spec": "Specification", "bom": "Methods (v1)"}
 STATUS = {"draft": "draft", "approved": "approved", "needs_recheck": "needs re-check"}
 
-# User levels. Agents always produce the full data; the level only changes how it is said and shown.
-TIERS = {
-    "Beginner": "Use plain words, no jargon. Ask one question at a time. Give numbers only when asked.",
-    "Maker": "Give values with units and briefly explain your choices.",
-    "Engineer": "Be concise and technical. Give raw values with units.",
-}
+# User levels: how each level is asked lives in core/levels.py (one place for the agents' rules).
+TIERS = list(LEVELS)
 
 
 # ------------------------------------------------------------------ storage
@@ -89,7 +88,7 @@ def handle_message(text: str, uploads, spoken: bool = False) -> None:
         add_chat(pid, "assistant", note)
         prompt += f"\n\n(Attached images, as read by the image reader:)\n{note}"
     with st.spinner("Thinking... if a specialist and the auditor are called, this takes 1-3 minutes"):
-        reply = respond(prompt, history, project, style=TIERS[tier])
+        reply = respond(prompt, history, project, level=tier)
     audio = None
     if spoken:
         try:                                     # no voice must never cost the written answer
@@ -115,12 +114,24 @@ with st.sidebar:
     pid = st.session_state.setdefault("pid", uuid.uuid4().hex[:8])
     st.caption(f"Current: `{pid}`")
     st.subheader("Settings")
-    tier = st.radio("Your level", list(TIERS), key="tier")
+    tier = st.radio("Your level", TIERS, key="tier",
+                    captions=["I suggest everything", "I ask, with options", "You give exact values"])
 
 project = open_project(pid)
 
+# The way in (path 1 or 2). The orchestrator will guess it from the first message; this corrects it.
+PATHS = {None: "Not decided yet", "drone": "Design a whole drone", "part": "Make one part for my drone"}
+with st.sidebar:
+    chosen = st.radio("What are you making?", list(PATHS), format_func=PATHS.get,
+                      index=list(PATHS).index(project.path), key=f"path_{pid}",
+                      disabled=bool(project.sections["config"]),    # its fields belong to one path
+                      help="Fixed once the configuration has started. Start a new session to switch.")
+    if chosen and chosen != project.path:
+        project.choose_path(chosen, by="user", why="picked in the sidebar")
+        project.save(ROOT)
+
 # ------------------------------------------------------------------ stage bar
-view = st.session_state.setdefault("view", "spec")
+view = st.session_state.setdefault("view", "config")
 for col, (s, name) in zip(st.columns(len(STAGES)), STAGES.items()):
     if col.button(f"{name} · {STATUS[project.status[s]]}", key=f"stage_{s}", width="stretch",
                   type="primary" if s == view else "secondary"):
@@ -139,7 +150,29 @@ with left:
         if not data:
             st.info("Nothing here yet. The specialist agents will fill this in from the chat.")
         else:
-            if view == "bom":
+            if view == "config":
+                picked = show_config(project)
+                if picked:                           # the user's own choice: a new version, re-approval needed
+                    project.set("config", "chosen", picked, by="user", why="picked in the configuration options")
+                    project.save(ROOT)
+                    add_chat(pid, "user", f"Switched the configuration to {picked}.")
+                    st.rerun()
+            elif view == "tree":
+                picked = show_tree(project)
+                if picked:                           # picking the part to make approves the tree
+                    try:
+                        if picked != data.get("picked"):
+                            project.set("tree", "picked", picked, by="user", why="picked in the BOM tree")
+                        project.approve("tree")
+                    except ValueError as error:      # e.g. the configuration is not approved
+                        st.error(str(error))
+                    else:
+                        project.save(ROOT)
+                        name = next(n["name"] for n in data["nodes"] if n["id"] == picked)
+                        st.session_state.continue_with = f"I picked the {name} to design."
+                        st.session_state.view = "spec"
+                        st.rerun()
+            elif view == "bom":
                 picked = show_bom(project)
                 if picked:                           # the user's own choice: a new version, re-approval needed
                     project.set("bom", "chosen_method", picked, by="user", why="picked in the method comparison")
@@ -148,11 +181,16 @@ with left:
                     st.rerun()
             else:
                 st.table([show_field(k, v) for k, v in data.items()])
-            todo = project.missing(view)
+            todo = [] if view == "tree" else project.missing(view)   # the tree: picking approves it
+            if view == "spec":                       # fields added to the form after this session started
+                todo += [f for f in Spec.model_fields if f not in data]
+                todo += [f"{f} (check it on your part and confirm it in the chat)" for f in to_confirm(data)]
+            if view == "config" and project.path == "drone" and not data.get("chosen"):
+                todo.append("a configuration to pick (options come once the mission is complete)")
             if todo:                                 # approving is only possible once nothing is missing
                 st.warning("Can't approve yet. Still missing: " + ", ".join(t.replace("_", " ") for t in todo)
                            + ". Answer the questions in the chat.")
-            elif project.status[view] != "approved" and st.button("Approve and continue",
+            elif view != "tree" and project.status[view] != "approved" and st.button("Approve and continue",
                                                                    type="primary", width="stretch"):
                 try:
                     project.approve(view)
@@ -160,7 +198,10 @@ with left:
                     st.error(str(error))
                 else:
                     project.save(ROOT)
-                    if view == "spec":               # the pipeline continues: the orchestrator builds the BOM
+                    if view == "config":             # the pipeline continues: the orchestrator builds the tree
+                        st.session_state.continue_with = "I approved the configuration."
+                        st.session_state.view = "tree"
+                    elif view == "spec":             # the pipeline continues: the orchestrator builds the BOM
                         st.session_state.continue_with = "I approved the specification."
                         st.session_state.view = "bom"
                     else:
@@ -186,8 +227,8 @@ with right:
         msgs = load_chat(pid)
         if not msgs:
             with st.chat_message("assistant"):
-                st.markdown("Which drone part would you like to make? Tell me what it should hold "
-                            "and what it attaches to.")
+                st.markdown("Do you want to design a whole drone, or make one part for a drone you "
+                            "already have? Tell me what it is for.")
         autoplay = st.session_state.pop("autoplay", None)     # play a new answer once, not on every rerun
         for i, m in enumerate(msgs):
             with st.chat_message(m["role"]):
@@ -230,7 +271,7 @@ with right:
     prompt = typed or spoken or st.session_state.pop("continue_with", None)   # e.g. after approving
     if prompt:
         try:
-            handle_message(prompt, uploads, spoken=not typed)
+            handle_message(prompt, uploads, spoken=bool(spoken) and not typed)   # speak back only to voice
         except RuntimeError as error:
             st.error(str(error))
         else:

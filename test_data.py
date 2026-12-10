@@ -19,10 +19,8 @@ assert data.fits([30, 260, 40], "Bambu Lab X1C") is False
 assert data.fits([30, 260, 40], "Bambu Lab H2D") is True
 assert data.fits([10, 10, 10], "MEBAeco 335 DGA-1000") is None
 
-# Mass and cost from volume: 10 cm3 PETG = 12.7 g; the source travels with the number.
-petg = data.mass_and_cost(10, "PETG")
-assert petg["grams"] == 12.7 and petg["cost_eur"] == 0.32 and "not verified" in petg["source"]
-assert data.mass_and_cost(10, "Aluminium Alloy EN AW-2007")["material"] == "EN AW-2007"
-assert data.mass_and_cost(10, "wood") is None
+# Mass from volume: 10 cm3 PETG = 12.7 g, EN AW-2007 = 28.5 g; unknown material -> None.
+assert data.mass(10, "PETG") == 12.7 and data.mass(10, "Aluminium Alloy EN AW-2007") == 28.5
+assert data.mass(10, "wood") is None
 
-print(f"ok: data consistent; lookups, fit and mass/cost work. Options: {data.options()}")
+print(f"ok: data consistent; lookups, fit and mass work. Options: {data.options()}")

@@ -33,7 +33,7 @@ replies += [(QWEN, call_spec),                                   # orchestrator 
 reply = respond("I need a mount for my GoPro", [], p)
 assert not replies and reply.startswith("What does it attach to")
 assert p.sections["spec"]["part_type"]["value"] == "camera mount"
-assert "tools" in sent[0] and "Spec: not started yet." in sent[0]["messages"][0]["content"]
+assert "tools" in sent[0] and "Way in: not decided" in sent[0]["messages"][0]["content"]
 last = sent[-1]["messages"]                                      # orchestrator's 2nd call sees:
 assert last[-1]["role"] == "tool" and "Still missing" in last[-1]["content"]   # the tool's report
 assert "Still missing: connects_to" in last[0]["content"]                     # and the updated status
@@ -54,3 +54,21 @@ assert "stopped" in reply and not replies
 assert "Unknown tool 'make_coffee'" in sent[-1]["messages"][-1]["content"]
 
 print(f"ok: tool call -> spec -> next question; plain talk; unknown tool + step limit. Reply: {reply!r}")
+
+# 4. The user's level changes how the orchestrator is told to ask (core/levels.py), not what is stored.
+for level, words in [("Beginner", "PROPOSE one concrete value"), ("Maker", "2-3 common options"),
+                     ("Engineer", "exact technical value"), ("Unknown", "User level: Maker")]:
+    replies += [(QWEN, {"content": "ok"})]
+    respond("hi", [], Project(id=f"level-{level}"), level=level)
+    assert words in sent[-1]["messages"][0]["content"], level
+print("ok: Beginner suggests, Maker offers options, Engineer asks exact values; unknown level -> Maker")
+
+# 5. Audit fixes 2026-12-10: a ValueError inside a tool reaches the model as text (no app crash),
+#    and a field added to the form later counts as missing in an older session.
+from core import orchestrator
+orchestrator.RUN["boom"] = lambda args, conversation, project, level: project.set("spec", "x", 1, by="t", why=" ")
+assert orchestrator.run_tool("boom", {}, [], Project(id="v")).startswith("boom failed: every change needs a reason")
+old = Project(id="old")
+old.sections["spec"] = {n: {"value": "x", "status": "given"} for n in Spec.model_fields if n != "mass_limit"}
+assert "Still missing: mass_limit" in orchestrator.design_status(old)
+print("ok: tool ValueError becomes text; new form field counts as missing in old sessions")

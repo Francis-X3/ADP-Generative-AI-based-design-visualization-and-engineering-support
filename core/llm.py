@@ -27,6 +27,8 @@ KEEP_ALIVE = "30m"     # keep models in GPU memory between calls
 AGENTS = {
     "orchestrator":    {"model": "qwen3:32b",   "think": False},  # fast chat with the user
     "spec_specialist": {"model": "qwen3:32b",   "think": False},  # form filling; code + Gemma catch mistakes
+    "config_specialist": {"model": "qwen3:32b", "think": False},  # ranks 2-3 types from a list; Gemma audits
+    "tree_specialist": {"model": "qwen3:32b",   "think": True},   # breaks a drone down: needs reasoning
     "bom_specialist":  {"model": "qwen3:32b",   "think": True},
     "image_reader":    {"model": "qwen3-vl:8b", "think": None},   # turns photos/sketches into text
     "auditor":         {"model": "gemma3:12b",  "think": None},   # can also see images

@@ -4,13 +4,14 @@ import tempfile
 from core.state import Project
 
 p = Project(id="demo")
+p.status.update(config="approved", tree="approved")   # the stages before the spec are done
 
 # Spec is built and approved, then the BOM.
 p.set("spec", "part_type", "motor mount", by="spec_specialist", why="user said 'mount for my motor'")
 p.approve("spec")
 p.set("bom", "screws", "4x M3x8", by="bom_specialist", why="motor has 4 M3 holes")
 p.approve("bom")
-assert p.status == {"spec": "approved", "bom": "approved"}
+assert p.status == {"config": "approved", "tree": "approved", "spec": "approved", "bom": "approved"}
 
 # BOM can't be approved before the spec it is built on.
 q = Project(id="order")
@@ -33,8 +34,8 @@ assert m.missing("spec") == ["load_case"]
 
 # A specialist changes approved work: both need re-approval, history keeps the old value.
 p.set("spec", "part_type", "motor mount 2306", by="bom_specialist", why="chosen motor is a 2306")
-assert p.status == {"spec": "needs_recheck", "bom": "needs_recheck"}
-assert [c.new for c in p.history("spec", "part_type")] == ["motor mount", "motor mount 2306"]
+assert p.status == {"config": "approved", "tree": "approved", "spec": "needs_recheck", "bom": "needs_recheck"}
+assert [c.new for c in p.timeline if c.field == "part_type"] == ["motor mount", "motor mount 2306"]
 assert p.version == 3
 
 # Same value again is not a change; empty reason and unknown section are refused.
@@ -60,5 +61,30 @@ with tempfile.TemporaryDirectory() as tmp:
     spec_agent.save(tmp)
     bom_agent = Project.load("demo", tmp)
     assert bom_agent.sections["spec"]["load_case"] == "crashes"
+
+# The chain (step c): a configuration change reaches the tree, the spec and the BOM, however far.
+p.set("config", "chosen", "hexacopter", by="user", why="picked in the configuration options")
+assert p.status == {"config": "needs_recheck", "tree": "needs_recheck", "spec": "needs_recheck",
+                    "bom": "needs_recheck"}
+
+# Step (a), 2026-12-10: a change re-checks everything downstream, however far (target chain
+# config -> bom -> spec -> process -> ...), the session's way in is stored and logged, and a session
+# saved before a stage existed still opens.
+from core import state
+saved = dict(state.DEPENDS_ON)
+state.DEPENDS_ON.update({"a": [], "b": ["a"], "c": ["b"]})
+assert state.downstream("a") == ["b", "c"] and state.downstream("c") == []
+state.DEPENDS_ON.clear(); state.DEPENDS_ON.update(saved)
+
+w = Project(id="way")
+w.choose_path("part", by="user", why="one GoPro mount")
+w.choose_path("part", by="user", why="same again: not logged twice")
+assert w.path == "part" and [e.action for e in w.log] == ["path"]
+with tempfile.TemporaryDirectory() as tmp:
+    folder = w.save(tmp)
+    old = (folder / "design.json").read_text(encoding="utf-8").replace('"config": {},', "").replace('"config": "draft",', "")
+    (folder / "design.json").write_text(old, encoding="utf-8")
+    back = Project.load("way", tmp)
+    assert back.path == "part" and back.sections["config"] == {} and back.status["config"] == "draft"
 
 print(f"ok: {len(p.timeline)} changes, {len(p.log)} log entries")

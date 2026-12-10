@@ -3,7 +3,7 @@
 Who does what (judgement = specialist, one right answer = code):
   specialist: part size and volume estimate, which methods can make the shape and why,
               strength / time ratings, hardware per method, the recommendation
-  code:       mass, cost, stock profile and machine fit, always from data/, never from a model
+  code:       mass, stock profile and machine fit, always from data/, never from a model
 """
 import re
 from typing import Annotated, Literal
@@ -116,8 +116,7 @@ def stock_profile(size_mm: list[float]) -> tuple[float, float, float] | None:
 
 
 def compare(bom: Bom, spec: dict) -> list[dict]:
-    """One row per method with numbers calculated by code. Cost = material + hardware, per piece."""
-    quantity = _value(spec, "quantity") or 1
+    """One row per method with numbers calculated by code: machine fit, stock, mass per piece."""
     rows = []
     for m in bom.methods:
         row = {"method": m.process, "material": m.material, "possible": m.possible, "reason": m.reason,
@@ -132,28 +131,17 @@ def compare(bom: Bom, spec: dict) -> list[dict]:
         row["machine"] = (next((n for n, ok in fit.items() if ok), None)
                           or ("size unknown" if None in fit.values() else "none fits"))
         # Milling: the lab's alloy (FlowFactory row); otherwise the material the specialist named.
-        part = data.mass_and_cost(bom.volume_cm3, lab["material"] if m.process == "milling" else m.material) \
-            or data.mass_and_cost(bom.volume_cm3, lab["material"])
-        row["part_g"] = part["grams"] if part else None
-        row["material_eur"] = part["cost_eur"] if part else None
+        row["part_g"] = (data.mass(bom.volume_cm3, lab["material"] if m.process == "milling" else m.material)
+                         or data.mass(bom.volume_cm3, lab["material"]))
         if m.process == "milling" and "EN AW-2007" in lab["material"]:
             stock = stock_profile(bom.part_size_mm)
-            if stock:
-                p, q, length = stock
-                bar = data.mass_and_cost(p * q * length / 1000, lab["material"])
-                row["stock"] = f"{p:g} x {q:g} mm profile, {length:g} mm long"
-                row["material_eur"] = bar["cost_eur"]          # you pay for the bar piece, not the part
-            else:
-                row["stock"] = "no profile in stock is big enough"
+            row["stock"] = (f"{stock[0]:g} x {stock[1]:g} mm profile, {stock[2]:g} mm long" if stock
+                            else "no profile in stock is big enough")
         items = [(data.hardware()[h.item], h.quantity) for h in m.hardware if h.item in data.hardware()]
         row["hardware"] = ", ".join(f"{n} x {h['name']}" for h, n in items)
         row["hardware_g"] = round(sum(h["mass_g"] * n for h, n in items), 1)
-        row["hardware_eur"] = round(sum(h["price_eur"] * n for h, n in items), 2)
-        if row["part_g"] is not None and row["material_eur"] is not None:
+        if row["part_g"] is not None:
             row["total_g"] = round(row["part_g"] + row["hardware_g"], 1)
-            row["total_eur"] = round(row["material_eur"] + row["hardware_eur"], 2)
-            row["quantity"] = quantity
-            row["order_eur"] = round(row["total_eur"] * quantity, 2)
             limit = _value(spec, "mass_limit")              # part + its hardware, per piece
             row["over_mass_limit"] = bool(limit and row["total_g"] > limit)
         rows.append(row)

@@ -2,6 +2,7 @@
 Each view has a 'Raw table' switch for the full, uncut data."""
 import streamlit as st
 
+from core import data
 from core.state import Event, Project
 
 # One colour per kind of actor, so a turn can be read at a glance.
@@ -32,8 +33,10 @@ def show_field(field: str, v) -> dict:
     if not isinstance(v, dict):
         return {"field": field, "value": str(v)}
     value = v.get("value")
-    if isinstance(value, list):
-        value = " x ".join(f"{x:g}" for x in value)
+    if isinstance(value, list):                  # a size, load cases, or key dimensions
+        value = "; ".join(f"{x['name']} {x['value']:g} mm {x.get('tolerance', '')}".strip() if isinstance(x, dict)
+                          else f"{x:g}" if isinstance(x, (int, float)) else str(x) for x in value)
+        value = value.replace("; ", " x ") if all(isinstance(x, (int, float)) for x in v["value"]) else value
     shown = "-" if value is None else f"{value} {v.get('unit') or ''}".strip()
     return {"field": field.replace("_", " "), "value": shown, "status": v.get("status", ""),
             "evidence": v.get("evidence", "")}
@@ -92,8 +95,8 @@ def show_bom(project: Project) -> str | None:
     chosen, picked = bom.get("chosen_method"), None
     st.caption(f"Estimated part: {' x '.join(f'{x:g}' for x in bom.get('part_size_mm', []))} mm, "
                f"{bom.get('volume_cm3', 0):g} cm³ ({bom.get('volume_reason', '')}). "
-               "Mass, cost and fit: calculated by code from data/. Strength and time: the specialist's "
-               "judgement, not measured. Prices: approximate.")
+               "Mass and fit: calculated by code from data/. Strength and time: the specialist's "
+               "judgement, not measured.")
     for row in bom.get("comparison", []):
         with st.container(border=True):
             title = f"**{row['method']}** · {row['material']}"
@@ -104,17 +107,85 @@ def show_bom(project: Project) -> str | None:
                 st.caption(f"Not possible: {row['reason']}")
                 continue
             # One line that wraps on narrow screens (side-by-side metric boxes got cut off).
-            st.markdown(f"**{row.get('total_g', '-')} g** · **€{row.get('total_eur', '-')}** per piece · "
+            st.markdown(f"**{row.get('total_g', '-')} g** per piece · "
                         f"strength **{row['strength']}** · time **{row['time']}**"
                         + (" · :red[**over the mass limit**]" if row.get("over_mass_limit") else ""))
             details = [f"Machine: {row.get('machine')}", row.get("stock") and f"Stock: {row['stock']}",
                        f"Hardware: {row.get('hardware') or 'none'}",
-                       row.get("order_eur") and f"€{row['order_eur']} for {row['quantity']} pieces",
                        f"Why: {row['reason']}. {row['rating_reason']}"]
             st.caption("  \n".join(d for d in details if d))
             if row["method"] != chosen and st.button(f"Use {row['method']}", key=f"use_{row['method']}"):
                 picked = row["method"]
     return picked
+
+
+def show_config(project: Project) -> str | None:
+    """The configuration: the facts asked so far, then (path 1) one card per option. Returns a type the user
+    picked, or None. Pros and cons come from data/configurations.csv, so every card cites its source."""
+    config = project.sections["config"]
+    facts = {k: v for k, v in config.items() if isinstance(v, dict)}
+    st.table([show_field(k, v) for k, v in facts.items()])
+    chosen, picked, known = config.get("chosen"), None, data.configurations()
+    for rank, option in enumerate(config.get("options", []), 1):
+        row = known.get(option["type"], {})
+        with st.container(border=True):
+            st.markdown(f"**{rank}. {option['type']}** · {row.get('family', '')}"
+                        + (" · :green[chosen]" if option["type"] == chosen else "")
+                        + (" · :violet[recommended]" if rank == 1 else ""))
+            st.markdown(f"Why: {option['reason']}")
+            st.caption(f"Hover: {row.get('hover')} · cruise efficiency: {row.get('cruise')} · "
+                       f"launch: {row.get('launch')}  \nPros: {row.get('pros')}  \nCons: {row.get('cons')}  \n"
+                       f"Source: {row.get('source')}")
+            if option["type"] != chosen and st.button(f"Use {option['type']}", key=f"cfg_{option['type']}"):
+                picked = option["type"]
+    return picked
+
+
+def _dot(text: str) -> str:
+    return str(text).replace('"', "'")
+
+
+def tree_dot(project: Project) -> str:
+    """The BOM tree as a Graphviz diagram: L0 left, its components, their pieces. Make = blue, buy = grey,
+    the picked part with a green frame. Path 2: the drone's other components greyed, from configurations.csv."""
+    t = project.sections["tree"]
+    lines = ['digraph { rankdir=LR; node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=10];',
+             f'root [label="{_dot(t["root"])}\\nL0 configuration", fillcolor="#ede9fe"];']
+    for n in t["nodes"]:
+        make = n["make_buy"] == "make"
+        frame = ', penwidth=3, color="#16a34a"' if n["id"] == t.get("picked") else ""
+        lines.append(f'"n_{_dot(n["id"])}" [label="{_dot(n["name"])}\\n{n["count"]}u · {n["make_buy"]} · '
+                     f'{_dot(n["material_class"] if make else n["kind"])}", '
+                     f'fillcolor="{"#dbeafe" if make else "#f1f5f9"}"{frame}];')
+        lines.append(f'"{"n_" + _dot(n["parent"]) if n["parent"] else "root"}" -> "n_{_dot(n["id"])}";')
+    if project.path == "part":           # the rest of the user's drone: context only, not detailed
+        drone = project.sections["config"]["drone_type"]["value"]
+        for i, name in enumerate(data.configurations()[drone]["components"]):
+            lines.append(f'g{i} [label="{_dot(name)}", fontcolor="#94a3b8", color="#cbd5e1", style="rounded,dashed"]; '
+                         f'root -> g{i} [color="#cbd5e1"];')
+    return "\n".join(lines + ["}"])
+
+
+def show_tree(project: Project) -> str | None:
+    """The BOM tree as a diagram (or a table), and the pick of ONE part to make. Returns a picked id or None."""
+    t = project.sections["tree"]
+    if st.toggle("Table", key="tree_table"):
+        st.dataframe([{"level": n["level"], "name": n["name"], "count": f"{n['count']}u", "make/buy": n["make_buy"],
+                       "material class / kind": n["material_class"] or n["kind"], "part of": n["parent"] or t["root"]}
+                      for n in t["nodes"]], hide_index=True)
+    else:
+        st.graphviz_chart(tree_dot(project), width="stretch")
+    makes = {n["id"]: n["name"] for n in t["nodes"] if n["make_buy"] == "make"}
+    if project.path == "part":
+        st.caption("Your part is framed in green; the rest of your drone is shown greyed, for context.")
+        return None
+    ids, picked = list(makes), t.get("picked")
+    choice = st.selectbox("Part to design (make parts only)", ids, format_func=makes.get,
+                          index=ids.index(picked) if picked in ids else 0)
+    if st.button("Design this part", type="primary", width="stretch") and (
+            choice != picked or project.status["tree"] != "approved"):
+        return choice
+    return None
 
 
 def show_timeline(project: Project, section: str) -> None:

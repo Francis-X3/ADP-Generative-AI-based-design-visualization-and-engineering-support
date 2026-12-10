@@ -1,0 +1,17 @@
+kind,size_examples,note
+motor,2207 / 2806 / 4114 (stator diameter + height in mm),brushless; size class sets the propeller
+propeller,5 inch / 10x4.5 / 15 inch,diameter (x pitch); one per motor
+ESC,30 A / 4-in-1 30x30,speed controller; one per motor or one 4-in-1 board
+flight controller,30x30 / 20x20 mounting,mounting pattern in mm
+receiver,ELRS / 2.4 GHz,radio link from the transmitter
+battery,4S 1500 mAh / 6S 10000 mAh LiPo or Li-ion,cells in series + capacity
+camera,GoPro / FPV 19x19,payload or pilot camera
+video transmitter,5.8 GHz / digital 30x30,sends the pilot camera's video
+antenna,5.8 GHz / 2.4 GHz,for receiver or video
+GPS,M8 / M10 module,needed for position hold and autonomous flight
+servo,9 g micro / 20 g digital,moves control surfaces or tilt mechanisms
+power module,current sensor / PDB,measures or distributes battery power
+airspeed sensor,pitot tube,winged types only
+gimbal,2-axis / 3-axis,stabilises a camera
+carbon tube,10 mm / 16 mm / 20 mm outer diameter,bought semi-finished boom or spar
+wire and connectors,XT60 / XT30 / silicone wire,power and signal wiring

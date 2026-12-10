@@ -1,0 +1,7 @@
+case,factor,meaning,source
+hover,2,normal flight with manoeuvres (about 2 g),rule of thumb (not verified)
+hard landing,4,a landing faster than planned,rule of thumb (not verified)
+crash,10,impact with the ground or an obstacle,rule of thumb (not verified)
+vibration,1.5,motor and propeller vibration; FEA later checks stiffness as well,rule of thumb (not verified)
+heat,1,near motors / ESC / battery: the material must stay strong at 60-80 C,rule of thumb (not verified)
+handling,3,carrying / assembly / transport by hand,rule of thumb (not verified)

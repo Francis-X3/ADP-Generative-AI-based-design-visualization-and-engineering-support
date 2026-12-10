@@ -1,6 +1,6 @@
 """Versioned project state and call log.
 
-One Project holds everything the agents build (spec, BOM), a timeline of
+One Project holds everything the agents build (configuration, tree, spec, ...), a timeline of
 every change (who, what, why) and a log of every call between agents.
 Saved as two files per session:
   design.json  - shared design: every agent (now and later ones) reads and writes this
@@ -14,9 +14,23 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 Status = Literal["draft", "approved", "needs_recheck"]
+# The two ways in (decided 2026-12-10): design a whole drone, or make one part for a drone you have.
+EntryPath = Literal["drone", "part"]
 
-# Which sections are built from which. If "spec" changes, "bom" must be re-checked.
-DEPENDS_ON = {"spec": [], "bom": ["spec"]}
+# Which sections are built from which. A change re-checks everything downstream, however far.
+# Target order (A): config -> tree (BOM tree) -> spec (the picked part) -> process -> cad -> fea
+# shortcut: "bom" is still v1's method comparison for the picked part; the process specialist
+# replaces it in step (e).
+DEPENDS_ON = {"config": [], "tree": ["config"], "spec": ["tree"], "bom": ["spec"]}
+
+
+def downstream(section: str) -> list[str]:
+    """Every section built on this one, directly or through others (e.g. config -> bom -> spec -> ...)."""
+    found = []
+    for name, deps in DEPENDS_ON.items():
+        if section in deps and name not in found:
+            found += [name] + [n for n in downstream(name) if n not in found]
+    return found
 
 
 def _now() -> str:
@@ -46,6 +60,7 @@ class Event(BaseModel):
 
 class Project(BaseModel):
     id: str
+    path: EntryPath | None = None          # None = not known yet (the orchestrator asks or guesses)
     version: int = 0
     sections: dict[str, dict[str, Any]] = {name: {} for name in DEPENDS_ON}
     status: dict[str, Status] = {name: "draft" for name in DEPENDS_ON}
@@ -68,10 +83,16 @@ class Project(BaseModel):
         # Changing approved work needs the user's re-approval, and so does everything built on it.
         if self.status[section] == "approved":
             self.status[section] = "needs_recheck"
-        for name, deps in DEPENDS_ON.items():
-            if section in deps and self.status[name] != "draft":
+        for name in downstream(section):
+            if self.status[name] != "draft":
                 self.status[name] = "needs_recheck"
         self.record(by, "state", "set", f"{section}.{field} = {value!r} ({why})")
+
+    def choose_path(self, path: EntryPath, by: str, why: str) -> None:
+        """Which way in this session takes. Logged like every other decision."""
+        if path != self.path:
+            self.path = path
+            self.record(by, "state", "path", f"{path} ({why})")
 
     def missing(self, section: str) -> list[str]:
         """Fields still marked 'missing'. An empty section counts as missing everything."""
@@ -94,10 +115,6 @@ class Project(BaseModel):
         """Add one call to the info-flow log."""
         self.log.append(Event(at=_now(), caller=caller, callee=callee, action=action, detail=detail))
 
-    def history(self, section: str, field: str) -> list[Change]:
-        """Every change one value went through, oldest first."""
-        return [c for c in self.timeline if c.section == section and c.field == field]
-
     def save(self, root: str = "sessions") -> Path:
         """Two files: design.json is shared by every agent, log.jsonl only records the calls."""
         folder = Path(root) / self.id
@@ -112,6 +129,9 @@ class Project(BaseModel):
         """Every agent loads the same design.json, so they all work on one shared design."""
         folder = Path(root) / project_id
         project = cls.model_validate_json((folder / "design.json").read_text(encoding="utf-8"))
+        for name in DEPENDS_ON:                 # a session saved before a stage existed still opens
+            project.sections.setdefault(name, {})
+            project.status.setdefault(name, "draft")
         log = folder / "log.jsonl"
         if log.exists():
             project.log = [Event.model_validate_json(line) for line in log.read_text(encoding="utf-8").splitlines()]
