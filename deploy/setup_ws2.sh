@@ -35,4 +35,3 @@ echo "== 5. Smoke test: every agent answers"
 nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv
 
 echo "== done. Stop Ollama to free the GPU for others:  pkill -u \$USER -f 'ollama serve'"
- 

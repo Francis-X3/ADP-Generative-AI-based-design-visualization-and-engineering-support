@@ -80,3 +80,4 @@ def neighbours(nodes: list[dict], node_id: str) -> dict:
             "children": [n for n in nodes if n["parent"] == node_id],
             "parent": next((n for n in nodes if n["id"] == me["parent"]), None),
             "siblings": [n for n in nodes if n["parent"] == me["parent"] and n["id"] != node_id]}
+
