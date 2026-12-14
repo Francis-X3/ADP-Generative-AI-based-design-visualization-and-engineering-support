@@ -42,6 +42,12 @@ class Place(_Form):
 
 class Part(_Form):
     """A part made of blocks. z points up as the part is used: the carried weight pulls down (-z)."""
+    # First on purpose: the model writes in this order, so it thinks about the spec before it designs (2026-12-14,
+    # user: "don't hardcode this, tell the model to think in situations like this").
+    doubts: list[str] = Field(default=[], max_length=5, description=(
+        "BEFORE designing, think like an engineer about the spec: values that don't fit together or with the "
+        "things the part touches (sizes, spacings, loads, what it holds), each as a short question for the "
+        "user with the numbers. Empty if everything makes sense."))
     blocks: Annotated[list[Block], Field(min_length=1, max_length=12)]
     places: list[Place] = Field(description="every interface of the spec, each on one block face")
     load_path: list[str] = Field(description="block names the load runs through: from the block with the "
@@ -163,4 +169,32 @@ def check(part: Part, feats: list[dict], least: float = 1.0) -> list[str]:
     else:
         errors += [f"load_path: {a} and {b} share no face, so the load can't pass" for a, b in zip(path, path[1:])
                    if not joined(blocks[a], blocks[b], least)]
-    return errors
+    return errors + tidy(part, least)
+
+
+def tidy(part: Part, least: float) -> list[str]:
+    """Sensible, not only valid (user, 2026-12-14: "do these parts even make sense"): for every two boxes that
+    join, a bar doubled by a second bar beside it should be one block, and the faces should line up instead of
+    leaving steps. General geometry, no part types. Wedges and cylinders are left alone."""
+    out, boxes = [], [b for b in part.blocks if b.kind == "box"]
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1:]:
+            if not joined(a, b, least):
+                continue
+            (alo, ahi), (blo, bhi) = box(a), box(b)
+            over = [min(x, y) - max(u, v) for u, x, v, y in zip(alo, ahi, blo, bhi)]
+            normal = min(range(3), key=lambda m: over[m])            # the axis they meet across
+            la, lb = (max(range(3), key=lambda m: s.size[m]) for s in (a, b))
+            if la == lb != normal and over[la] > 0.5 * min(a.size[la], b.size[lb]):
+                out.append(f"{a.name} and {b.name} lie side by side along their length: make them one block "
+                           "(wider or thicker), not two")
+                continue
+            for m in (m for m in range(3) if m != normal):
+                same = abs(alo[m] - blo[m]) <= TOL and abs(ahi[m] - bhi[m]) <= TOL
+                inside = (alo[m] - TOL <= blo[m] and bhi[m] <= ahi[m] + TOL) or \
+                         (blo[m] - TOL <= alo[m] and ahi[m] <= bhi[m] + TOL)
+                if not (same or inside):
+                    out.append(f"{a.name} and {b.name} are offset along {'xyz'[m]} ({alo[m]:g}..{ahi[m]:g} vs "
+                               f"{blo[m]:g}..{bhi[m]:g} mm), which leaves a step: line them up, or let one "
+                               "cover the other fully")
+    return out

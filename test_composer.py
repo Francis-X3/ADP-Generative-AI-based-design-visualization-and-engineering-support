@@ -43,8 +43,10 @@ part = {"blocks": [{"name": "wall plate", "kind": "box", "size": [8, 20, 100], "
 floating = {**part, "blocks": [part["blocks"][0], dict(part["blocks"][1], at=[20, 0, 120])]}
 
 # First answer: the arm floats above the wall plate -> code sends it back; then right; Gemma agrees.
-replies += [(QWEN, json.dumps(floating)), (QWEN, json.dumps(part)), (GEMMA, "AGREE")]
+asked = {**part, "doubts": ["The board screws are 200 mm apart but the board is 200 mm deep: closer?"]}
+replies += [(QWEN, json.dumps(floating)), (QWEN, json.dumps(asked)), (GEMMA, "AGREE")]
 report = composer.write_cad("", p)
+assert "ask the user about them in plain words: The board screws are 200 mm apart" in report   # it thought first
 assert "Model built" in report and replies == [], report
 fix = sent[1]["messages"][-1]["content"]
 assert "arm: hangs in free air" in fix                                        # the code check, in plain words

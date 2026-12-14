@@ -16,6 +16,8 @@ from core.strength import thickness_for
 
 COMPOSER = (
     "You design one part as a few simple building blocks: box, cylinder, wedge (a triangular rib). "
+    "First write doubts: read the spec like an engineer and ask about values that make no sense together or "
+    "with what the part touches. Then design with the spec as it is (the user answers the doubts later).\n"
     "Give sizes and positions in mm, with z pointing UP as the part is used: the carried weight pulls down.\n"
     "- Every block must sit flat against another block with a shared face (never only an edge or a corner): "
     "the part must be ONE solid piece, nothing hanging in free air.\n"
@@ -25,6 +27,11 @@ COMPOSER = (
     "with the fixed interface.\n"
     "- Use as few blocks as the job needs; make walls at least the method's minimum. Use the thickness "
     "guide for blocks in the load path.\n"
+    # 2026-12-14, user: "do these parts even make sense": a block per interface, glued beside the arm, with steps.
+    "- Put each interface on a block the load already runs through; never add a block only to carry an "
+    "interface. If a face is too small, make that block bigger.\n"
+    "- Blocks that touch line up: give them the same width and the same start and end where they meet, so "
+    "there are no steps; never put two bars side by side along their length (make one wider block).\n"
     "- Code sizes all holes and bores itself: never add blocks for holes.\n"
     "- reason: say in plain words what each block does."
 )
@@ -109,5 +116,9 @@ def write_cad(change: str, project, conversation: list[dict] | None = None, leve
         project.set("cad", "model", {"problems": ["The last try failed: " + p for p in last]}, by="code",
                     why="the composer could not pass the code check")
         raise
-    report = cad.write_cad(project, json.loads(answer))
+    part = json.loads(answer)
+    report = cad.write_cad(project, part)
+    if doubts := part.get("doubts"):
+        report += (" The composer doubts some spec values; ask the user about them in plain words: "
+                   + " ".join(doubts))
     return report + (f" The auditor still disagrees: {objections[0]}" if objections else "")

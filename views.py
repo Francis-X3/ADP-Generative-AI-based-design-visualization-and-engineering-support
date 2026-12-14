@@ -204,6 +204,8 @@ def show_cad(model: dict) -> None:
         st.warning(f"Needed first: {problem}")
     for problem in model.get("problems", []):
         st.error(problem)
+    for doubt in (model.get("part") or {}).get("doubts", []):        # the composer's questions about the spec
+        st.info(f"Worth checking: {doubt}")
     files = model.get("files", {})
     if "STL" in files and Path(files["STL"]).exists():
         show_stl(files["STL"])

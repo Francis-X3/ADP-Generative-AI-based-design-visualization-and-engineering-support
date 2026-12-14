@@ -47,3 +47,17 @@ clamp = Part(blocks=[Block(name="ring", kind="cylinder", size=[30, 15, 22], at=[
 assert any("end face of a cylinder" in e for e in check(clamp, features(tube, "3D printing")[0]))
 assert "blocks" in FORM["properties"] and "load_path" in FORM["required"]
 print("ok: the AI's part is checked before building: one piece, interfaces fit, load path runs fixed-to-load")
+
+# Sensible, not only valid (2026-12-14): a doubled bar and a step are sent back; the clean L passes.
+from core.blocks import tidy
+B = lambda n, size, at: Block(name=n, kind="box", size=size, at=at)
+clean = Part(blocks=[B("wall", [8, 20, 100], [0, 0, 0]), B("arm", [150, 20, 8], [0, 0, 92])],
+             places=[], load_path=["arm", "wall"], reason="L")
+assert tidy(clean, 1.2) == []
+doubled = Part(blocks=[B("arm", [180, 20, 8], [0, 0, 92]), B("strip", [200, 15, 8], [20, 20, 92])],
+               places=[], load_path=["strip", "arm"], reason="x")
+assert "lie side by side" in tidy(doubled, 1.2)[0]
+step = Part(blocks=[B("wall", [8, 20, 100], [0, 0, 0]), B("arm", [150, 20, 8], [0, 5, 92])],
+            places=[], load_path=["arm", "wall"], reason="x")
+assert "offset along y (0..20 vs 5..25 mm)" in tidy(step, 1.2)[0]
+print("ok: doubled bars and steps are sent back, a clean L passes")
