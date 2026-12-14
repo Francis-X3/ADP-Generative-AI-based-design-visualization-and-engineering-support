@@ -7,7 +7,9 @@ How a turn works (the "agent loop"):
 Limits: it can only use the tools listed in TOOLS, and at most MAX_STEPS tool rounds per turn,
 so it can never loop forever. Every request and result is in the call log.
 """
-from core import configuration
+import re
+
+from core import cad, composer, configuration
 from core.agents import APP_SAYS, write_bom, write_config, write_spec, write_tree
 from core.levels import DEFAULT, rules
 from core.llm import chat, tool
@@ -68,10 +70,15 @@ TOOLS = [tool("choose_path",
               "cutting, picks hardware and recommends a method (checked by code and by an auditor). "
               "Only works once the spec is approved.",
               reason="why the BOM is needed now"),
+         tool("write_cad",
+              "After the method is approved: build the CAD model. The part composer drafts the part from simple "
+              "building blocks; code checks it is one solid piece, sizes the holes, checks the method's rules "
+              "and the strength, and writes the files.",
+              reason="why the model is needed now, or what the user asked to change"),
          tool("approve",
               "The user approved the current stage in their own words in their NEWEST message. Code checks the "
               "words and the same rules as the approve button.",
-              stage="'config' (the purpose), 'spec' or 'bom'", user_words="the user's exact words that approve it")]
+              stage="'config' (the purpose), 'spec', 'bom' or 'cad'", user_words="the user's exact words that approve it")]
 
 # Our code runs the tools. The model only names one; it can't run anything else.
 RUN = {"choose_path": lambda args, conversation, project, level: choose_path(args, project),
@@ -79,6 +86,7 @@ RUN = {"choose_path": lambda args, conversation, project, level: choose_path(arg
        "write_tree": lambda args, conversation, project, level: write_tree(conversation, project),
        "write_spec": lambda args, conversation, project, level: write_spec(conversation, project, level),
        "write_bom": lambda args, conversation, project, level: write_bom(project),
+       "write_cad": lambda args, conversation, project, level: composer.write_cad(args.get("reason", ""), project, conversation, level),
        "approve": lambda args, conversation, project, level: approve(args, conversation, project)}
 
 
@@ -108,15 +116,18 @@ def approve(args: dict, conversation: list[dict], project: Project) -> str:
     """Approval by chat or voice (2026-12-14). Same rules as the button, plus: the words must be the user's own,
     from their newest message, so the model can't approve on its own or reuse an old 'yes'."""
     stage, words = args.get("stage"), (args.get("user_words") or "").strip()
-    if stage not in ("config", "spec", "bom"):
-        return "approve needs stage 'config', 'spec' or 'bom'. The tree is approved by picking a part in it."
-    after = {"config": "write_tree" if project.path == "assembly" else "write_spec", "spec": "write_bom"}
+    if stage not in ("config", "spec", "bom", "cad"):
+        return "approve needs stage 'config', 'spec', 'bom' or 'cad'. The tree is approved by picking a part in it."
+    after = {"config": "write_tree" if project.path == "assembly" else "write_spec", "spec": "write_bom",
+             "bom": "write_cad"}
     if project.status[stage] == "approved":       # e.g. the button already did it ("I approved the specification.")
         return f"{stage} is already approved." + (f" Call {after[stage]} now." if stage in after else "")
     if conversation[-1]["content"].startswith(APP_SAYS):
         return "Not approved: that message was written by the app for a click, not by the user. Ask them."
     if not quotes(words, conversation[-1]["content"]):
         return (f"Not approved: {words!r} is not in the user's newest message. Ask them whether they approve.")
+    if stage == "cad" and (open_ := cad.blocking(project.sections["cad"].get("model", {}))):
+        return f"Not approved: {'; '.join(open_)}."
     if stage == "spec" and (open_ := to_confirm(project.sections["spec"])):
         return f"Not approved: the user must first confirm {'; '.join(f'{f}: {w}' for f, w in open_.items())}."
     if _changed_this_turn(project, stage):      # real run 2026-12-14: "yes the fit is okay" set a value AND approved
@@ -195,12 +206,27 @@ def design_status(project: Project) -> str:
     elif _last_change(project, "spec") > _last_change(project, "bom", by="bom_specialist"):
         lines.append("Methods: the spec changed after the comparison. Call write_bom to compare again.")
     elif project.status["bom"] == "approved":
-        lines.append("Methods: approved. The design is complete for now.")
+        lines.append("Methods: approved.")
+        lines.append(cad_status(project))
     else:
         lines.append(f"Methods: compared, chosen method {project.sections['bom'].get('chosen_method')}. "
                      "Ask the user to compare the methods in the left panel, check the chosen method's "
                      "material values (typical, not verified) and approve.")
     return "\n".join(line for line in lines if line)
+
+
+def cad_status(project: Project) -> str:
+    """One line about the CAD model."""
+    model = project.sections["cad"].get("model")
+    if not model:
+        return "CAD: not built yet. Call write_cad."
+    if _last_change(project, "bom") > _last_change(project, "cad"):
+        return "CAD: the method changed after the model was built. Call write_cad again."
+    if project.status["cad"] == "approved":
+        return "CAD: approved. The design is complete for now."
+    if open_ := cad.blocking(model):
+        return f"CAD: can't be approved yet: {'; '.join(open_)}."
+    return "CAD: built. Ask the user to check the views in the left panel and approve."
 
 
 def run_tool(name: str, args: dict, conversation: list[dict], project: Project,
@@ -219,10 +245,38 @@ NUDGE = ("(Note from the code, not the user:) You answered without calling write
          "question, give the same answer again.")
 
 
-def _spec_open(project: Project) -> bool:
-    """The spec is being filled in: purpose and tree approved, spec not approved yet."""
+def _spec_open(project: Project, prompt: str = "") -> bool:
+    """The spec is being filled in (purpose and tree approved, spec not yet), or the user gives a number for
+    an approved spec. Real run 2026-12-14: "increase the size limit to 250*40*400" got "I have updated the size
+    limit" with no write_spec: nothing changed. A changed approved spec goes back to the user to re-check."""
     s = project.status
-    return s["config"] == s["tree"] == "approved" and s["spec"] != "approved"
+    if s["config"] != "approved" or s["tree"] != "approved":
+        return False
+    return s["spec"] != "approved" or any(c.isdigit() for c in prompt)
+
+
+CLAIM_NUDGE = ("(Note from the code, not the user:) You said you changed or built something, but you called no "
+               "tool, so nothing changed. Call the tool that does it now (write_spec for spec values, write_cad for "
+               "the model). If the user gave no value (e.g. 'bigger' without a number), ask them for it instead.")
+# Real runs 2026-12-14: "I have increased the size limit", "The CAD model is now built", with no tool call.
+CLAIM = re.compile(r"\b(I have|I've|I)\s+(now\s+)?(updated|changed|increased|decreased|reduced|adjusted|set|"
+                   r"recorded|saved|built|created|added|removed)\b|\bnow (built|updated|ready)\b|"
+                   r"\b(has|have) been (\w+ )?(updated|changed|increased|built|created|recorded)\b", re.I)
+
+
+def _nudge(reply: str, called: set, project: Project, prompt: str) -> tuple[str, str] | None:
+    """Code's check of an answer with no tool call: (note to the orchestrator, log line), or None."""
+    if not called and CLAIM.search(reply):
+        return CLAIM_NUDGE, "said it changed something without calling a tool"
+    if "write_spec" not in called and _spec_open(project, prompt):
+        return NUDGE, "answered without write_spec in the spec stage"
+    return None
+
+
+def _cad_missing(project: Project) -> bool:
+    """The method is approved but no model files exist."""
+    return project.status["bom"] == "approved" and \
+        not (project.sections.get("cad", {}).get("model") or {}).get("files")
 
 
 def respond(prompt: str, history: list[dict], project: Project, level: str = DEFAULT) -> str:
@@ -235,15 +289,21 @@ def respond(prompt: str, history: list[dict], project: Project, level: str = DEF
     failed, called, nudged = set(), set(), False   # failed tools are not retried at once: the long wait repeats
     for _ in range(MAX_STEPS):
         if not message.get("tool_calls"):
-            if not nudged and "write_spec" not in called and _spec_open(project):
-                # Real run 2026-12-14: 4 turns of "I'll record / update that" with no write_spec: answers lost.
-                nudged = True
-                project.record("code", "orchestrator", "nudge", "answered without write_spec in the spec stage")
-                turns += [message, {"role": "user", "content": NUDGE}]
+            if not nudged and (note := _nudge(message.get("content") or "", called, project, prompt)):
+                nudged = True                            # once per turn: a second miss is told to the user below
+                project.record("code", "orchestrator", "nudge", note[1])
+                turns += [message, {"role": "user", "content": note[0]}]
                 message = chat("orchestrator", None, project, system=system, history=turns, tools=TOOLS,
                                caller="code")
                 continue
-            return message.get("content") or "Sorry, I lost my train of thought. Could you say that again?"
+            reply = message.get("content") or "Sorry, I lost my train of thought. Could you say that again?"
+            no_model = not (project.sections.get("cad", {}).get("model") or {}).get("files")
+            if "write_cad" not in called and no_model and (_cad_missing(project) or re.search(r"\bbuilt\b", reply, re.I)):
+                # not tried yet, or it claims a build while a re-check holds it back (real run 2026-12-14)
+                # Real run 2026-12-14: write_cad failed twice, then the reply said "the CAD model is now built".
+                project.record("code", "user", "note", "no CAD model exists: told the user")
+                reply += "\n\n(From the code: no CAD model is built yet.)"
+            return reply
         turns.append(message)
         for call in message["tool_calls"]:
             name = call["function"]["name"]

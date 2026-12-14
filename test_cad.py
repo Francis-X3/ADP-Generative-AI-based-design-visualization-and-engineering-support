@@ -1,0 +1,95 @@
+"""Self-check for the CAD stage on building blocks. Without CadQuery it checks everything but the files.
+On WS2:  python test_cad.py --build   (builds the files for all three methods and checks the solids)"""
+import sys
+import tempfile
+from pathlib import Path
+
+from core import cad, data
+from core.orchestrator import approve, cad_status
+from core.state import Project
+
+build = "--build" in sys.argv
+spec = {"interfaces": {"value": [
+            {"name": "wall side", "touches": "wall", "kind": "screw holes", "role": "fixed", "count": 2,
+             "spacing": 60, "screw": "wood screw 4 x 30"},
+            {"name": "board side", "touches": "wood board", "kind": "contact face", "role": "load"}]},
+        "size_limit": {"value": [200, 40, 150]}, "design_load": {"value": 29.4}}
+bom = lambda m, mat: {"chosen_method": m, "comparison": [{"method": m, "material": mat,
+                                                           "values": data.properties(mat, m)}]}
+# The shelf bracket as the composer would write it (z up as used).
+part = {"blocks": [{"name": "wall plate", "kind": "box", "size": [8, 20, 100], "at": [0, 0, 0]},
+                   {"name": "arm", "kind": "box", "size": [150, 20, 8], "at": [0, 0, 92]},
+                   {"name": "rib", "kind": "wedge", "size": [60, 60, 4], "at": [8, 8, 92], "legs": "+x,-z"}],
+        "places": [{"interface": "wall side", "block": "wall plate", "face": "-x"},
+                   {"interface": "board side", "block": "arm", "face": "+z"}],
+        "load_path": ["arm", "wall plate"], "reason": "an L: the wall plate is screwed on, the arm holds the board"}
+
+rec = cad.design(spec, bom("3D printing", "PETG"), part)
+assert rec["problems"] == [] and rec["size_mm"] == [150, 20, 100], rec["problems"]
+assert rec["approach"]["up"] == "y" and rec["strength"][0]["ok"]
+
+# Problems go back to the composer with what to change; questions go to the user.
+thin = {**part, "blocks": [dict(part["blocks"][0], size=[2, 20, 100]), *part["blocks"][1:]]}
+assert any("would break" in p for p in cad.design(spec, bom("3D printing", "PETG"), thin)["problems"])
+assert "the design load" in cad.design({**spec, "design_load": None}, bom("3D printing", "PETG"), part)["missing"][0]
+big = {**spec, "size_limit": {"value": [100, 40, 120]}}            # 150 mm arm: longer than any side
+assert any("over the size limit" in p for p in cad.design(big, bom("3D printing", "PETG"), part)["problems"])
+assert any("must be a list" in p or "blocks" in p for p in cad.design(spec, bom("3D printing", "PETG"), {"blocks": 3})["problems"])
+# A bore: code sets the cylinder's inner diameter from the spec (22 mm bar + 0.2 printed).
+ring = {"interfaces": {"value": [{"name": "bar", "touches": "22 mm bar", "kind": "bore", "role": "fixed", "diameter": 22},
+                                 {"name": "lamp", "touches": "lamp", "kind": "contact face", "role": "load"}]},
+        "design_load": {"value": 10}}
+clamp = {"blocks": [{"name": "ring", "kind": "cylinder", "size": [34, 20, 5], "at": [0, 0, 0], "axis": "y"},
+                    {"name": "arm", "kind": "box", "size": [60, 20, 6], "at": [0, 0, 14]}],
+         "places": [{"interface": "bar", "block": "ring", "face": "+y"},
+                    {"interface": "lamp", "block": "arm", "face": "+z"}],
+         "load_path": ["arm", "ring"], "reason": "a ring on the bar, an arm for the lamp"}
+r = cad.design(ring, bom("3D printing", "PETG"), clamp)
+assert r["part"]["blocks"][0]["size"][2] == 22.2 and r["problems"] == [], r["problems"]
+
+# The stage: needs the approved method; until the composer exists it says so; no files = no approval.
+p = Project(id="cad-test")
+p.sections.update(spec=spec, bom=bom("3D printing", "PETG"))
+assert "approved method first" in cad.write_cad(p)
+p.status.update(config="approved", tree="approved", spec="approved", bom="approved")
+assert "No part was composed" in cad.write_cad(p)
+cad.ROOT = Path(tempfile.mkdtemp())
+report = cad.write_cad(p, part)
+model = p.sections["cad"]["model"]
+if not build:
+    assert "CadQuery isn't installed" in report or "Model built" in report
+    if "files" not in model:
+        assert cad.blocking(model) == ["the model hasn't been built yet"] and "can't be approved yet" in cad_status(p)
+        talk = [{"role": "user", "content": "looks good, approve the cad"}]
+        assert "Not approved: the model hasn't been built" in approve({"stage": "cad", "user_words": "looks good"}, talk, p)
+else:                                           # WS2: real solids and files
+    assert model["problems"] == [] and cad.blocking(model) == [], model["problems"]
+    for method, mat in (("3D printing", "PETG"), ("milling", "EN AW-2007"), ("laser cutting", "Structural Steel")):
+        r = cad.design(spec, bom(method, mat), part)
+        files, problems = cad.export(r, Path(tempfile.mkdtemp()) / method.replace(" ", "_"))
+        assert problems == [] and all(Path(f).stat().st_size > 0 for f in files.values()), (method, problems)
+        print(method, "->", ", ".join(Path(f).name for f in files.values()))
+    r = cad.design(ring, bom("3D printing", "PETG"), clamp)
+    print("clamp ->", cad.export(r, Path(tempfile.mkdtemp()))[1] or "ok")
+    # The real solid has the last word: a block in free air makes two pieces, and nothing is written.
+    loose = {**part, "blocks": [*part["blocks"], {"name": "loose", "kind": "box", "size": [5, 5, 5], "at": [300, 0, 0]}]}
+    r = cad.design(spec, bom("3D printing", "PETG"), part) | {"part": cad.design(spec, bom("3D printing", "PETG"), loose)["part"]}
+    assert cad.export(r, Path(tempfile.mkdtemp()))[1][0].startswith("the model falls apart into 2 pieces")
+print("ok: the CAD stage checks, measures and sizes the AI's blocks" + (", and builds the files" if build else ""))
+
+# Real run 2026-12-14: a session whose method comparison was made before material values existed asked the
+# user for "the stiffness and strength of PETG". That is data: it is looked up, never asked.
+old = {"chosen_method": "3D printing", "comparison": [{"method": "3D printing", "material": "PETG"}]}
+assert cad.inputs(spec, old)[0]["values"]["strength_mpa"] == 17.5 and cad.inputs(spec, old)[0]["missing"] == []
+assert "for the lab" in cad.inputs(spec, {"chosen_method": "3D printing", "comparison": [
+    {"method": "3D printing", "material": "unobtainium"}]})[0]["missing"][0]
+print("ok: material values are looked up, not asked")
+
+# Real run 2026-12-14: screws 200 mm apart can't fit a 200 mm size limit; asked, never sent to the AI.
+far = {**spec, "size_limit": {"value": [200, 40, 160]},
+       "interfaces": {"value": [dict(spec["interfaces"]["value"][0], spacing=200), *spec["interfaces"]["value"][1:]]}}
+rec, _ = cad.inputs(far, bom("3D printing", "PETG"))
+assert any("at least 18.8 mm closer together" in m and "e.g. 220 mm" in m for m in rec["missing"]), rec["missing"]
+print("ok: a spec no shape can meet is asked, not composed")
+assert cad.on_white('<?xml?><svg w="1"><g/></svg>') == '<?xml?><svg w="1"><rect width="100%" height="100%" fill="white"/><g/></svg>'
+print("ok: views get a white sheet")

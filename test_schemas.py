@@ -43,7 +43,7 @@ bad_rules = dict(good,
                  load_case={"value": ["crash"], "status": "missing"},
                  connects_to={"status": "given", "evidence": "a mount"},
                  quantity={"value": 0, "status": "estimated", "evidence": "one per drone"},
-                 size_limit={"value": [40, 30, 2000], "status": "estimated", "evidence": "fits the frame"})
+                 size_limit={"value": [40, 30, -5], "status": "estimated", "evidence": "fits the frame"})
 errors = check(Spec.model_validate(bad_rules), user)
 for word in ("part_type", "load_case", "connects_to", "quantity", "size_limit"):
     assert any(e.startswith(word) for e in errors), (word, errors)
@@ -171,4 +171,6 @@ assert any("none is 'fixed'" in e for e in check(holds([board])))             # 
 assert any("none has role 'load'" in e for e in check(holds([wall])))          # 120 g carried, but where?
 assert any("numbers aren't in the user's words" in e for e in check(holds([wall, board], "given", "on the wall")))
 assert "interfaces" in PATCH_FORM["properties"] and "mounting" not in PATCH_FORM["properties"]
+# Real run 2026-12-14: a large size is asked, not refused (a cap fought the auditor over "4000").
+assert "bigger than any machine" in to_confirm({"size_limit": {"value": [240, 40, 4000], "status": "estimated"}})["size_limit"]
 print("ok: interfaces need a fixed side and a load side; looked-up numbers stay 'estimated'")

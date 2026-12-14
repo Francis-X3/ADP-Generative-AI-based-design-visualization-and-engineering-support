@@ -22,7 +22,7 @@ EntryPath = Literal["assembly", "part"]
 # Target order (A): config -> tree (BOM tree) -> spec (the picked part) -> process -> cad -> fea
 # shortcut: "bom" is still v1's method comparison for the picked part; the process specialist
 # replaces it in step (e).
-DEPENDS_ON = {"config": [], "tree": ["config"], "spec": ["tree"], "bom": ["spec"]}
+DEPENDS_ON = {"config": [], "tree": ["config"], "spec": ["tree"], "bom": ["spec"], "cad": ["bom"]}
 
 
 # Functions told about every logged event, e.g. the app's one-line progress display. Set by the app only.
@@ -36,6 +36,12 @@ def downstream(section: str) -> list[str]:
         if section in deps and name not in found:
             found += [name] + [n for n in downstream(name) if n not in found]
     return found
+
+
+def _write(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
 
 
 def _now() -> str:
@@ -133,9 +139,10 @@ class Project(BaseModel):
         """Two files: design.json is shared by every agent, log.jsonl only records the calls."""
         folder = Path(root) / self.id
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "design.json").write_text(self.model_dump_json(indent=2, exclude={"log"}), encoding="utf-8")
+        # Written whole, then swapped in: the page reads these while a background turn saves (2026-12-14).
+        _write(folder / "design.json", self.model_dump_json(indent=2, exclude={"log"}))
         # shortcut: log is rewritten on every save, switch to append-only if it grows to many MB
-        (folder / "log.jsonl").write_text("".join(e.model_dump_json() + "\n" for e in self.log), encoding="utf-8")
+        _write(folder / "log.jsonl", "".join(e.model_dump_json() + "\n" for e in self.log))
         return folder
 
     @classmethod

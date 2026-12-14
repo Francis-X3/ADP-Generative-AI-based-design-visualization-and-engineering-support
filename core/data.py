@@ -3,6 +3,7 @@
   machines.csv               machine sizes from manufacturer specs; confirmed=no until checked against FlowFactory
   reference.csv              density per material: reference values, NOT FlowFactory
   hardware.csv               screws, nuts, inserts, standoffs (mass): approx. values, NOT FlowFactory
+  method_rules.csv           per method: min wall, hole oversize, edge distance, inside radius (rules of thumb)
 Agents never invent these numbers: code looks them up and calculates.
 Quick check after editing a file:  python -m core.data
 """
@@ -77,6 +78,13 @@ def properties(material: str, process: str) -> dict | None:
     note = f", x {ref['across_layers']:g} across the print layers" if printed else ""
     return {"material": ref["material"], "E_mpa": ref["E_mpa"], "strength_mpa": strength,
             "evidence": f"{ref['strength_mpa']:g} MPa{note}; {ref['source']}"}
+
+
+@lru_cache(maxsize=1)
+def method_rules() -> dict[str, dict]:
+    """Per method: minimum wall, hole oversize, hole edge distance (x hole diameter), inside corner radius."""
+    return {r["process"]: {**r, **{k: float(v) for k, v in r.items() if k not in ("process", "source")}}
+            for r in _read("method_rules.csv")}
 
 
 @lru_cache(maxsize=1)

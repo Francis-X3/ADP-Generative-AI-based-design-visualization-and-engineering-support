@@ -1,7 +1,10 @@
 """How the app shows the design's history: readable sentences instead of raw tables.
 Each view has a 'Raw table' switch for the full, uncut data."""
 import json
+from pathlib import Path
 import re
+
+import numpy as np
 
 import streamlit as st
 
@@ -159,9 +162,78 @@ def show_bom(project: Project) -> str | None:
                        f"Hardware: {row.get('hardware') or 'none'}",
                        f"Why: {row['reason']}. {row['rating_reason']}"]
             st.caption("  \n".join(d for d in details if d))
-            if row["method"] != chosen and st.button(f"Use {row['method']}", key=f"use_{row['method']}"):
+            if row["method"] != chosen and st.button(f"Use {row['method']}", key=f"use_{row['method']}",
+                                                       disabled=st.session_state.get("busy", False)):
                 picked = row["method"]
     return picked
+
+
+def read_stl(path) -> tuple[np.ndarray, np.ndarray]:
+    """A binary STL (CadQuery's kind): 80-byte header, the triangle count, then 50 bytes per triangle.
+    Returns the corner points and, per triangle, the numbers of its three corners."""
+    raw = Path(path).read_bytes()
+    count = int.from_bytes(raw[80:84], "little")
+    tri = np.frombuffer(raw, np.dtype([("normal", "<f4", 3), ("corners", "<f4", (3, 3)), ("attr", "<u2")]),
+                        count=count, offset=84)
+    points, corner = np.unique(tri["corners"].reshape(-1, 3), axis=0, return_inverse=True)
+    return points, corner.reshape(-1, 3)
+
+
+def show_stl(path) -> None:
+    """The model as a 3D view the user can turn and zoom (plotly; works without internet)."""
+    try:
+        import plotly.graph_objects as go
+    except ImportError:          # shortcut: optional until plotly is in requirements on every machine
+        st.caption("3D view: needs plotly on the app's machine (pip install plotly).")
+        return
+    p, f = read_stl(path)
+    mesh = go.Mesh3d(x=p[:, 0], y=p[:, 1], z=p[:, 2], i=f[:, 0], j=f[:, 1], k=f[:, 2],
+                     color="#b9c4cf", flatshading=True, lighting={"ambient": 0.5, "diffuse": 0.8})
+    fig = go.Figure(mesh).update_layout(scene={"aspectmode": "data"}, height=420,
+                                        margin={"l": 0, "r": 0, "t": 0, "b": 0})
+    st.plotly_chart(fig, width="stretch")
+
+
+def show_cad(model: dict) -> None:
+    """The CAD model: views, size, how to make it, strength, problems, downloads. All numbers from code."""
+    if not model:
+        st.info("Not built yet. The assistant builds it once the method is approved; if a try failed, "
+                "the chat says why.")
+        return
+    for problem in model.get("missing", []):
+        st.warning(f"Needed first: {problem}")
+    for problem in model.get("problems", []):
+        st.error(problem)
+    files = model.get("files", {})
+    if "STL" in files and Path(files["STL"]).exists():
+        show_stl(files["STL"])
+    if views := [v for v in ("3D", "front", "top", "side") if v in files and Path(files[v]).exists()]:
+        for col, v in zip(st.columns(2) * 2, views):
+            col.image(Path(files[v]).read_text(encoding="utf-8"), caption=v)
+    if "size_mm" not in model:
+        return
+    st.markdown(f"**{' x '.join(f'{s:g}' for s in model['size_mm'])} mm** · "
+                f"{model['process']} in {model['material']}")
+    how = model.get("approach", {})
+    st.markdown("**How to make it**  \n" + "  \n".join(f"{n}. {s}" for n, s in enumerate(how.get("steps", []), 1)))
+    st.caption("Why: " + "; ".join(how.get("why", [])))
+    if facts := model.get("facts"):
+        st.caption(" · ".join(f"{k}: {v}" for k, v in facts.items() if v))
+    if rows := model.get("strength"):
+        st.markdown(f"**Strength** (load {model['load_n']:g} N incl. the load factor, material "
+                    f"{model['values']['strength_mpa']:g} MPa; hand formula, the FEA comes later)")
+        st.table([{"where": r["section"], "stress MPa": f"{r['stress_mpa']:g}", "uses": f"{r['uses']:.0%}",
+                   "sag mm": f"{r['sag_mm']:g}", "holds": "yes" if r["ok"] else "NO"} for r in rows])
+    with st.expander("The building blocks"):
+        part = model.get("part", {})
+        st.caption(part.get("reason", ""))
+        st.table([{"block": b["name"], "kind": b["kind"], "size mm": " x ".join(f"{s:g}" for s in b["size"]),
+                   "at mm": ", ".join(f"{a:g}" for a in b["at"])} for b in part.get("blocks", [])])
+        st.caption("Load path: " + " -> ".join(part.get("load_path", [])))
+    for kind, path in files.items():
+        if kind not in ("3D", "front", "top", "side") and Path(path).exists():
+            st.download_button(f"Download {kind}", Path(path).read_bytes(), file_name=Path(path).name,
+                               key=f"dl_{kind}")
 
 
 WAYS = {"assembly": "Something with several parts", "part": "One single part", None: "Way in not decided yet"}
@@ -235,7 +307,8 @@ def show_tree(project: Project) -> str | None:
     ids, picked = list(makes), t.get("picked")
     choice = st.selectbox("Part to design (make parts only)", ids, format_func=makes.get,
                           index=ids.index(picked) if picked in ids else 0)
-    if st.button("Design this part", type="primary", width="stretch") and (
+    if st.button("Design this part", type="primary", width="stretch",
+                 disabled=st.session_state.get("busy", False)) and (
             choice != picked or project.status["tree"] != "approved"):
         return choice
     return None

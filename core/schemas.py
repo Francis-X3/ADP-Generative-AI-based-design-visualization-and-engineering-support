@@ -290,11 +290,12 @@ def check(spec: Spec, user_text: str = "") -> list[str]:
         errors.append("interfaces: the numbers aren't in the user's words; if you looked them up, use 'estimated'")
     if (f := spec.safety_factor.value) is not None and f < 1:
         errors.append(f"safety_factor: {f:g} would design for less than the load; it must be 1 or more")
-    errors += [f"key_dimensions: {d.name} = {d.value} mm is outside 0..{SIZE_MAX_MM} mm"
-               for d in dims if not 0 < d.value <= SIZE_MAX_MM]
+    errors += [f"key_dimensions: {d.name} = {d.value} mm must be more than 0" for d in dims if d.value <= 0]
     s, q = spec.size_limit, spec.quantity
-    if s.value and not all(0 < x <= SIZE_MAX_MM for x in s.value):
-        errors.append(f"size_limit: every side must be between 0 and {SIZE_MAX_MM} mm, got {s.value}")
+    if s.value and not all(x > 0 for x in s.value):
+        # Real run 2026-12-14: a 1250 mm cap here fought the auditor over the user's "4000". Large is not wrong:
+        # it is asked (to_confirm), and CAD checks the real machines.
+        errors.append(f"size_limit: every side must be more than 0 mm, got {s.value}")
     if q.value is not None and q.value < 1:
         errors.append(f"quantity: {q.value} must be 1 or more")
     return errors
@@ -315,6 +316,10 @@ def to_confirm(spec: dict) -> dict[str, str]:
                              + "; ".join(map(interface_text, get("interfaces")["value"] or [])))
     if get("safety_factor").get("status") == "estimated":
         ask["safety_factor"] = f"{get('safety_factor')['value']:g} x is a rule of thumb ({get('safety_factor')['evidence']})"
+    sides = [x for x in get("size_limit").get("value") or [] if isinstance(x, (int, float))]
+    if sides and max(sides) > SIZE_MAX_MM and get("size_limit").get("status") != "given":   # as UNUSUAL below
+        ask["size_limit"] = (f"{max(sides):g} mm is bigger than any machine in the lab ({SIZE_MAX_MM} mm): "
+                             "ask them whether it is right")
     for f, high in UNUSUAL.items():
         if isinstance(v := get(f).get("value"), (int, float)) and v > high and get(f).get("status") != "given":
             ask[f] = f"{v:g} is unusually large for a lab part: ask them whether it is right"

@@ -105,7 +105,7 @@ run = lambda **args: orchestrator.run_tool("approve", args, said, a)
 assert "must first confirm interfaces" in run(stage="spec", user_words="looks right to me")
 a.sections["spec"]["interfaces"]["status"] = "given"
 assert "not in the user's newest message" in run(stage="spec", user_words="I approve the spec")   # invented
-assert "stage 'config', 'spec' or 'bom'" in run(stage="tree", user_words="go ahead")
+assert "stage 'config', 'spec', 'bom' or 'cad'" in run(stage="tree", user_words="go ahead")
 assert a.status["spec"] != "approved"
 assert "Call write_bom now" in run(stage="spec", user_words="that all looks right to me, go ahead")
 assert a.status["spec"] == "approved" and any(e.action == "approved in chat" for e in a.log)
@@ -149,4 +149,21 @@ assert "written by the app" in orchestrator.run_tool("approve", {"stage": "spec"
 c.status["spec"] = "approved"
 done = [{"role": "user", "content": "I approved the specification."}]
 assert "already approved. Call write_bom now" in orchestrator.run_tool("approve", {"stage": "spec", "user_words": "x"}, done, c)
+
+# Real run 2026-12-14: write_cad failed, then the reply said "the CAD model is now built". Code adds the truth.
+c = Project(id="no-cad")
+c.status.update(config="approved", tree="approved", spec="approved", bom="approved")
+replies += [(QWEN, {"content": "The CAD model is now built."}), (QWEN, {"content": "It is built."})]   # nudged, still no tool
+assert respond("okay", [], c).endswith("(From the code: no CAD model is built yet.)") and not replies
+c.status.update(config="approved", tree="approved")            # an approved spec: a number makes it nudge
+replies += [(QWEN, {"content": "I have updated the size limit."}), (QWEN, {"content": "ok"})]
+respond("increase the size limit to 250*40*400", [], c)
+assert not replies and any(e.action == "nudge" for e in c.log), [e.action for e in c.log]
+# "increase the size limit" (no number): a claimed change with no tool gets nudged; asking back is fine.
+replies += [(QWEN, {"content": "I have increased the size limit."}), (QWEN, {"content": "To what size?"})]
+assert respond("increase the size limit", [], c).startswith("To what size?") and not replies
+# Real run 2026-12-14: spec changed (method back to re-check), then "has been successfully built": the truth.
+c.status.update(spec="needs_recheck", bom="needs_recheck")
+replies += [(QWEN, {"content": "The CAD model has been successfully built."}), (QWEN, {"content": "It is built."})]
+assert respond("proceed", [], c).endswith("(From the code: no CAD model is built yet.)") and not replies
 print("ok: click messages can't approve; an already approved stage moves on")

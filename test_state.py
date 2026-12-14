@@ -11,7 +11,7 @@ p.set("spec", "part_type", "motor mount", by="spec_specialist", why="user said '
 p.approve("spec")
 p.set("bom", "screws", "4x M3x8", by="bom_specialist", why="motor has 4 M3 holes")
 p.approve("bom")
-assert p.status == {"config": "approved", "tree": "approved", "spec": "approved", "bom": "approved"}
+assert p.status == {"config": "approved", "tree": "approved", "spec": "approved", "bom": "approved", "cad": "draft"}
 
 # BOM can't be approved before the spec it is built on.
 q = Project(id="order")
@@ -34,7 +34,7 @@ assert m.missing("spec") == ["load_case"]
 
 # A specialist changes approved work: both need re-approval, history keeps the old value.
 p.set("spec", "part_type", "motor mount 2306", by="bom_specialist", why="chosen motor is a 2306")
-assert p.status == {"config": "approved", "tree": "approved", "spec": "needs_recheck", "bom": "needs_recheck"}
+assert p.status == {"config": "approved", "tree": "approved", "spec": "needs_recheck", "bom": "needs_recheck", "cad": "draft"}
 assert [c.new for c in p.timeline if c.field == "part_type"] == ["motor mount", "motor mount 2306"]
 assert p.version == 3
 
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory() as tmp:
 # The chain (step c): a configuration change reaches the tree, the spec and the BOM, however far.
 p.set("config", "chosen", "hexacopter", by="user", why="picked in the configuration options")
 assert p.status == {"config": "needs_recheck", "tree": "needs_recheck", "spec": "needs_recheck",
-                    "bom": "needs_recheck"}
+                    "bom": "needs_recheck", "cad": "draft"}
 
 # Step (a), 2026-12-10: a change re-checks everything downstream, however far (target chain
 # config -> bom -> spec -> process -> ...), the session's way in is stored and logged, and a session

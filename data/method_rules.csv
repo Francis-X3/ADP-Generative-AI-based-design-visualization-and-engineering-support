@@ -1,0 +1,4 @@
+process,min_wall_mm,hole_extra_mm,edge_factor,min_inside_radius_mm,source
+3D printing,1.2,0.2,2.0,0,"rules of thumb for a 0.4 mm nozzle (wall = 3 lines), not tested on the lab printers"
+milling,1.0,0,1.5,3,"rules of thumb: inside radius = a 6 mm end mill; edge distance 1.5 x hole, not verified"
+laser cutting,1.0,0,1.5,0,"rules of thumb: edge distance 1.5 x hole; hole at least the sheet thickness (checked per part), not verified"

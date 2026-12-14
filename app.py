@@ -7,26 +7,25 @@ This file only displays. The design lives in core/state.py, model calls in core/
 the orchestrator's decisions in core/orchestrator.py.
 """
 import json
-import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
 
 import streamlit as st
 
-from core.agents import read_images
 from core.levels import LEVELS
-from core.llm import speak, transcribe
-from core.orchestrator import respond
+from core.llm import transcribe
 from core.schemas import Spec, to_confirm
-from core import configuration, drawing, state
+from core import cad, configuration, drawing
 from core.state import Project
-from views import progress, show_bom, show_call_log, show_config, show_field, show_timeline, show_tree
+import turns
+from turns import add_chat, load_chat, make_audio, save_chat
+from views import show_bom, show_cad, show_call_log, show_config, show_field, show_timeline, show_tree
 
 st.set_page_config(page_title="PTW Design Assistant", layout="wide")
 ROOT = Path("sessions")
 # "bom" is v1's method comparison until the process specialist replaces it (step e).
-STAGES = {"config": "Purpose", "tree": "BOM tree", "spec": "Specification", "bom": "Methods (v1)"}
+STAGES = {"config": "Purpose", "tree": "BOM tree", "spec": "Specification", "bom": "Methods (v1)", "cad": "CAD"}
 STATUS = {"draft": "draft", "approved": "approved", "needs_recheck": "needs re-check"}
 
 # User levels: how each level is asked lives in core/levels.py (one place for the agents' rules).
@@ -38,24 +37,6 @@ def open_project(pid: str) -> Project:
     return Project.load(pid, ROOT) if (ROOT / pid / "design.json").exists() else Project(id=pid)
 
 
-def chat_file(pid: str) -> Path:
-    return ROOT / pid / "chat.json"
-
-
-def load_chat(pid: str) -> list[dict]:
-    f = chat_file(pid)
-    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
-
-
-def save_chat(pid: str, msgs: list[dict]) -> None:
-    chat_file(pid).parent.mkdir(parents=True, exist_ok=True)
-    chat_file(pid).write_text(json.dumps(msgs, indent=1), encoding="utf-8")
-
-
-def add_chat(pid: str, role: str, content: str, **extra) -> None:
-    save_chat(pid, load_chat(pid) + [{"role": role, "content": content, **extra}])
-
-
 # ------------------------------------------------------------------ one chat turn
 def save_uploads(uploads) -> list[str]:
     folder = ROOT / pid / "inputs"
@@ -64,60 +45,6 @@ def save_uploads(uploads) -> list[str]:
     for path, u in zip(paths, uploads):
         path.write_bytes(u.getvalue())
     return [str(p) for p in paths]
-
-
-def make_audio(text: str) -> str:
-    """Piper reads the text aloud; the WAV is kept next to the chat so it can be replayed."""
-    path = ROOT / pid / "audio" / f"{uuid.uuid4().hex[:8]}.wav"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(speak(text, project))
-    return str(path)
-
-
-def handle_message(text: str, uploads, live, spoken: bool = False) -> None:
-    """One user turn: images are read and audited first, then the orchestrator answers.
-    If the user spoke, the answer is also spoken back."""
-    history = load_chat(pid)
-    images = save_uploads(uploads) if uploads else []
-    add_chat(pid, "user", text, images=images)
-    prompt = text
-    if images:
-        st.session_state.uploads_sent = st.session_state.get("uploads_sent", 0) + 1
-        with st.spinner("Reading the images, then Gemma checks the reading..."):
-            reading, objections = read_images(images, text, project)
-        note = f"What I read from your image(s):\n\n{reading}"
-        if objections:
-            note += f"\n\n**The checker still disagrees after 3 rounds:**\n\n{objections[0]}"
-        add_chat(pid, "assistant", note)
-        prompt += f"\n\n(Attached images, as read by the image reader:)\n{note}"
-    live.chat_message("user").markdown(text)     # shown at once, not only after the answer
-    line = live.empty()                          # one line that follows the agents, instead of a spinner
-    me = threading.get_ident()                   # listeners are shared by all browser tabs: show only our own
-
-    def show(event):
-        if threading.get_ident() == me and (text := progress(event)):
-            line.caption(f"⏳ {text}")
-    state.listeners.append(show)
-    finished = False
-    try:
-        reply = respond(prompt, history, project, level=tier)
-        finished = True
-    finally:
-        state.listeners.remove(show)
-        if not finished:                          # real run 2026-12-14: a turn ended silently, nothing in the log
-            project.record("app", "user", "stopped", "the turn stopped before the answer: the page reloaded "
-                           "(a click or a new message) or the browser lost the connection")
-            project.save(ROOT)
-        line.empty()
-    audio = None
-    if spoken:
-        try:                                     # no voice must never cost the written answer
-            with st.spinner("Speaking..."):
-                audio = make_audio(reply)
-        except Exception as error:
-            st.session_state.voice_error = f"Could not speak the answer: {error}"
-    add_chat(pid, "assistant", reply, **({"audio": audio} if audio else {}))
-    st.session_state.autoplay = audio
 
 
 def session_label(folder: Path) -> str:
@@ -156,6 +83,19 @@ project = open_project(pid)
 
 # The way in (one part or several) is chosen by the orchestrator from the first message (choose_path).
 # The sidebar picker was removed 2026-12-14; it may come back later as 'modes'.
+
+# A turn runs in the background (turns.py): the page stays usable, design-changing buttons wait for it.
+busy = st.session_state.busy = turns.job(pid) is not None
+
+
+@st.fragment(run_every=2)
+def follow_turn() -> None:
+    """The running turn's progress line, refreshed every 2 s; when it ends, the whole page shows the answer."""
+    running = turns.job(pid)
+    if running is None:
+        st.rerun(scope="app")
+    st.caption(f"⏳ {running.line}")
+
 
 # ------------------------------------------------------------------ stage bar
 # One part has no BOM tree to show (code writes a single box): its tab is hidden.
@@ -198,6 +138,8 @@ with left:
                         st.session_state.continue_with = f"I picked the {name} to design."
                         st.session_state.view = "spec"
                         st.rerun()
+            elif view == "cad":
+                show_cad(data.get("model", {}))
             elif view == "bom":
                 picked = show_bom(project)
                 if picked:                           # the user's own choice: a new version, re-approval needed
@@ -214,11 +156,13 @@ with left:
             if view == "spec":                       # fields added to the form after this session started
                 todo += [f for f in Spec.model_fields if f not in data]
                 todo += [f"{f} ({why}; confirm it in the chat)" for f, why in to_confirm(data).items()]
+            if view == "cad" and data:               # the same reasons the chat approval uses
+                todo += cad.blocking(data.get("model", {}))
             if todo:                                 # approving is only possible once nothing is missing
                 st.warning("Can't approve yet. Still missing: " + ", ".join(t.replace("_", " ") for t in todo)
                            + ". Answer the questions in the chat.")
             elif view != "tree" and project.status[view] != "approved" and st.button("Approve and continue",
-                                                                   type="primary", width="stretch"):
+                                                                   type="primary", width="stretch", disabled=busy):
                 try:
                     project.approve(view)
                 except ValueError as error:      # e.g. BOM before the spec it is built on
@@ -231,6 +175,9 @@ with left:
                     elif view == "spec":             # the pipeline continues: the orchestrator builds the BOM
                         st.session_state.continue_with = "I approved the specification."
                         st.session_state.view = "bom"
+                    elif view == "bom":              # the pipeline continues: the orchestrator builds the CAD
+                        st.session_state.continue_with = "I approved the method."
+                        st.session_state.view = "cad"
                     else:
                         add_chat(pid, "user", f"Approved the {STAGES[view].lower()}.")
                     st.rerun()
@@ -264,10 +211,10 @@ with right:
                     st.image(m["images"], width=160)
                 if m.get("audio"):
                     st.audio(m["audio"], autoplay=m["audio"] == autoplay)
-                elif m["role"] == "assistant" and st.button("Listen", key=f"listen_{i}"):
+                elif m["role"] == "assistant" and st.button("Listen", key=f"listen_{i}", disabled=busy):
                     try:
                         with st.spinner("Speaking..."):
-                            m["audio"] = make_audio(m["content"])
+                            m["audio"] = make_audio(pid, m["content"], project)
                     except Exception as error:
                         st.error(f"Could not speak the answer: {error}")
                     else:
@@ -284,7 +231,7 @@ with right:
         uploads = st.file_uploader("Photos or sketches (sent with your next message)",
                                    type=["png", "jpg", "jpeg", "webp"],
                                    accept_multiple_files=True, key=f"up_{pid}_{sent}")
-        audio = st.audio_input("Speak instead of typing", key=f"mic_{pid}")
+        audio = st.audio_input("Speak instead of typing", key=f"mic_{pid}", disabled=busy)
 
     spoken = ""
     if audio and st.session_state.get("last_audio") != hash(audio.getvalue()):
@@ -295,14 +242,16 @@ with right:
         except Exception as error:               # a failed clip shows a message instead of crashing the page
             st.error(f"Speech input failed: {error}")
 
-    typed = st.chat_input("Describe your part or ask a question")
-    prompt = typed or spoken or st.session_state.pop("continue_with", None)   # e.g. after approving
+    typed = st.chat_input("The assistant is working: look around, it keeps going" if busy else
+                          "Describe your part or ask a question", disabled=busy)
+    prompt = None if busy else typed or spoken or st.session_state.pop("continue_with", None)   # e.g. after approving
     if prompt:
-        try:
-            handle_message(prompt, uploads, live, spoken=bool(spoken) and not typed)   # speak back only to voice
-        except RuntimeError as error:
-            st.error(str(error))
-        else:
-            st.rerun()
-        finally:
-            project.save(ROOT)                   # every call (or error) is now in log.jsonl
+        images = save_uploads(uploads) if uploads else []
+        if images:
+            st.session_state.uploads_sent = st.session_state.get("uploads_sent", 0) + 1
+        project.save(ROOT)                       # the turn's thread loads the design from disk
+        turns.start(pid, prompt, images, tier, spoken=bool(spoken) and not typed)   # speak back only to voice
+        st.rerun()
+    if busy:
+        with live:
+            follow_turn()

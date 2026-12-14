@@ -10,7 +10,7 @@ from core import bom, configuration, data, tree
 from core.audit import audited
 from core.levels import DEFAULT, spec_rules
 from core.schemas import PATCH_FORM, Spec, check, check_fields, design_load, merge, missing, suggest_factor, to_confirm
-from core.state import Project
+from core.state import DEPENDS_ON, Project
 
 # made_with may leave the choice open: the BOM compares all methods anyway.
 ANY_METHOD = re.compile(r"\b(any|all|every|open|compare)\b", re.IGNORECASE)
@@ -137,6 +137,11 @@ def _report(section: str, form, before: int, conversation: list[dict], objection
         report += (f" Still missing: {', '.join(todo)}. Ask the user about ALL of them in one message, as the "
                    "level rules say. " + " ".join(f"{f} needs: {fields[f].description.rstrip('.')} (so far: "
                                                   f"{getattr(form, f).evidence or 'nothing said'})." for f in todo))
+    if project.status.get(section) == "needs_recheck":
+        # Real run 2026-12-14: a changed approved spec, then "I have now built the CAD model": say what comes next.
+        later = [s for s, need in DEPENDS_ON.items() if section in need and project.status.get(s) == "needs_recheck"]
+        report += (f" The {section} was approved before and changed, so the user must check and approve it again"
+                   + (f", then {', '.join(later)}" if later else "") + ". Nothing later is built until then.")
     if objections:
         report += f" The auditor still disagrees: {objections[0]}"
     return report

@@ -126,3 +126,10 @@ print("ok: messages the app writes for a click are not the user's words")
 _, task = _from_chat([{"role": "user", "content": "I picked the PETG bracket to design."}], "spec", Project(id="click2"))
 assert "I picked" not in task and "NEWEST message: (no new words: the user clicked" in task
 print("ok: click lines never reach a specialist as the user's words, not even as the newest message")
+
+# Real run 2026-12-14: a changed approved spec must tell the orchestrator what the user approves next.
+from core.agents import _report
+r = Project(id="recheck")
+r.status.update(spec="needs_recheck", bom="needs_recheck")
+assert "approve it again, then bom" in _report("spec", Spec.model_construct(), 0, [], [], r)
+print("ok: a changed approved spec says what to approve again")

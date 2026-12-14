@@ -36,6 +36,8 @@ AGENTS = {
     "tree_specialist": {"model": "qwen3:32b",   "think": False},  # thinking off 2026-12-14 (user): ~25 s faster
     "bom_specialist":  {"model": "qwen3:32b",   "think": False,   # thinking off 2026-12-14: the slowest step
                         "max_tokens": 4096},                       # 3 methods + hardware: ~1700 tokens seen
+    "part_composer":   {"model": "qwen3:32b",   "think": False,   # building blocks: a part of 3-6 blocks
+                        "max_tokens": 1500},                       # is ~400-700 tokens (estimate, not measured)
     "image_reader":    {"model": "qwen3-vl:8b", "think": None},   # turns photos/sketches into text
     "auditor":         {"model": "gemma3:12b",  "think": None},   # can also see images
 }
