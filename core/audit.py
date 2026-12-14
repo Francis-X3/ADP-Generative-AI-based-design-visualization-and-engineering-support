@@ -16,12 +16,17 @@ MAX_ROUNDS = 3
 MAX_FIXES = 3
 
 AUDITOR = (
-    "You audit another AI's work for a hobbyist designing a drone part. "
+    "You audit another AI's work for a hobbyist designing a part in a lab. "
     "Compare the work with the task and with the images, if any are attached. "
     "First line: AGREE or DISAGREE. Then one reason per line. "
     "Disagree only about real problems: wrong facts, something the task asks for is missing, "
     "or a value that the input does not support."
 )
+
+
+CUT_OFF = ("Your last answer was cut off at the length limit because one value kept repeating itself. Answer "
+           "again from the start: every text value short (evidence and reasons under 200 characters), never "
+           "repeat a phrase, and close the JSON.")
 
 
 def _make(agent: str, task: str, project: Project, system: str, images: list[str],
@@ -33,6 +38,12 @@ def _make(agent: str, task: str, project: Project, system: str, images: list[str
         if not errors:
             return answer
         project.record("code_check", agent, "reject", "; ".join(errors))
+        if any("EOF while parsing" in e for e in errors):
+            # Real run 2026-12-14: one value repeated itself until the length limit, 4 times (~5 min). Sending
+            # the broken answer back only invites the same loop: ask fresh, with a length rule instead.
+            answer = ask(agent, f"{task}\n\n{CUT_OFF}", project, system=system, images=images, schema=schema,
+                         caller="code_check")
+            continue
         answer = ask(agent, f"{task}\n\nYour answer:\n{answer}\n\nThe code check found these problems:\n- "
                             + "\n- ".join(errors) + "\nFix them and answer again.",
                      project, system=system, images=images, schema=schema, caller="code_check")
@@ -45,18 +56,20 @@ def _make(agent: str, task: str, project: Project, system: str, images: list[str
 
 def audited(agent: str, task: str, project: Project, system: str = "", images: list[str] = (),
             schema: dict | None = None, validate: Callable[[str], list[str]] | None = None,
-            checklist: list[str] = (), caller: str = "orchestrator") -> tuple[str, list[str]]:
+            checklist: list[str] = (), caller: str = "orchestrator",
+            present: Callable[[str], str] = lambda answer: answer) -> tuple[str, list[str]]:
     """Run one task through the loop. Returns (answer, open objections; empty = Gemma agrees).
     schema: force the answer into a JSON form. validate: code check, returns problems as sentences.
     checklist: concrete questions Gemma must answer one by one (a small model misses what it isn't asked).
-    caller: who handed out the task (shown in the call log)."""
+    caller: who handed out the task (shown in the call log).
+    present: how Gemma sees the answer, e.g. a changes-only answer merged into the whole spec."""
     answer = _make(agent, task, project, system, images, schema, validate, caller)
     auditor = AUDITOR
     if checklist:
         auditor += ("\nGo through this checklist one item at a time. If ANY item fails, DISAGREE and say which.\n"
                     + "\n".join(f"{i}. {item}" for i, item in enumerate(checklist, 1)))
     for round_no in range(1, MAX_ROUNDS + 1):
-        verdict = ask("auditor", f"Task given to the other AI:\n{task}\n\nIts answer:\n{answer}",
+        verdict = ask("auditor", f"Task given to the other AI:\n{task}\n\nIts answer:\n{present(answer)}",
                       project, system=auditor, caller=agent, images=images)
         agrees = verdict.strip().lstrip("*# ").upper().startswith("AGREE")
         project.record("auditor", agent, "agree" if agrees else "disagree", f"round {round_no}: {verdict}")
@@ -65,6 +78,6 @@ def audited(agent: str, task: str, project: Project, system: str = "", images: l
         if round_no == MAX_ROUNDS:
             return answer, [verdict]
         answer = _make(agent, f"{task}\n\nYour earlier answer:\n{answer}\n\nAn auditor disagreed:\n{verdict}\n\n"
-                              "Write a corrected full answer. If you think a point of the auditor is wrong, "
+                              "Write a corrected answer. If you think a point of the auditor is wrong, "
                               "keep your version and say why.",
                        project, system, images, schema, validate, caller="auditor")

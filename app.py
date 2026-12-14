@@ -7,7 +7,9 @@ This file only displays. The design lives in core/state.py, model calls in core/
 the orchestrator's decisions in core/orchestrator.py.
 """
 import json
+import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 import streamlit as st
@@ -17,13 +19,14 @@ from core.levels import LEVELS
 from core.llm import speak, transcribe
 from core.orchestrator import respond
 from core.schemas import Spec, to_confirm
+from core import configuration, drawing, state
 from core.state import Project
-from views import show_bom, show_call_log, show_config, show_field, show_timeline, show_tree
+from views import progress, show_bom, show_call_log, show_config, show_field, show_timeline, show_tree
 
 st.set_page_config(page_title="PTW Design Assistant", layout="wide")
 ROOT = Path("sessions")
 # "bom" is v1's method comparison until the process specialist replaces it (step e).
-STAGES = {"config": "Configuration", "tree": "BOM tree", "spec": "Specification", "bom": "Methods (v1)"}
+STAGES = {"config": "Purpose", "tree": "BOM tree", "spec": "Specification", "bom": "Methods (v1)"}
 STATUS = {"draft": "draft", "approved": "approved", "needs_recheck": "needs re-check"}
 
 # User levels: how each level is asked lives in core/levels.py (one place for the agents' rules).
@@ -71,7 +74,7 @@ def make_audio(text: str) -> str:
     return str(path)
 
 
-def handle_message(text: str, uploads, spoken: bool = False) -> None:
+def handle_message(text: str, uploads, live, spoken: bool = False) -> None:
     """One user turn: images are read and audited first, then the orchestrator answers.
     If the user spoke, the answer is also spoken back."""
     history = load_chat(pid)
@@ -87,8 +90,25 @@ def handle_message(text: str, uploads, spoken: bool = False) -> None:
             note += f"\n\n**The checker still disagrees after 3 rounds:**\n\n{objections[0]}"
         add_chat(pid, "assistant", note)
         prompt += f"\n\n(Attached images, as read by the image reader:)\n{note}"
-    with st.spinner("Thinking... if a specialist and the auditor are called, this takes 1-3 minutes"):
+    live.chat_message("user").markdown(text)     # shown at once, not only after the answer
+    line = live.empty()                          # one line that follows the agents, instead of a spinner
+    me = threading.get_ident()                   # listeners are shared by all browser tabs: show only our own
+
+    def show(event):
+        if threading.get_ident() == me and (text := progress(event)):
+            line.caption(f"⏳ {text}")
+    state.listeners.append(show)
+    finished = False
+    try:
         reply = respond(prompt, history, project, level=tier)
+        finished = True
+    finally:
+        state.listeners.remove(show)
+        if not finished:                          # real run 2026-12-14: a turn ended silently, nothing in the log
+            project.record("app", "user", "stopped", "the turn stopped before the answer: the page reloaded "
+                           "(a click or a new message) or the browser lost the connection")
+            project.save(ROOT)
+        line.empty()
     audio = None
     if spoken:
         try:                                     # no voice must never cost the written answer
@@ -100,39 +120,50 @@ def handle_message(text: str, uploads, spoken: bool = False) -> None:
     st.session_state.autoplay = audio
 
 
+def session_label(folder: Path) -> str:
+    """'14 Dec 09:12 · phone holder · 3/4 approved' instead of the folder's random id."""
+    try:
+        design = json.loads((folder / "design.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):            # a session with no design yet, or a broken file
+        return f"{folder.name} (empty)"
+    status = design.get("status", {})
+    when = datetime.fromtimestamp(folder.stat().st_mtime).strftime("%d %b %H:%M")
+    what = configuration.name(design.get("sections", {}).get("config", {}))
+    done = sum(v == "approved" for v in status.values())
+    return f"{when} · {what} · {done}/{len(status)} approved"
+
+
 # ------------------------------------------------------------------ sidebar
 with st.sidebar:
     st.title("Design Assistant")
     st.subheader("Session")
     if st.button("New session", width="stretch"):
         st.session_state.pid = uuid.uuid4().hex[:8]
-    saved = sorted((p.name for p in ROOT.iterdir() if p.is_dir()), reverse=True) if ROOT.exists() else []
-    if saved:
-        pick = st.selectbox("Saved sessions", ["-"] + saved)
+    folders = sorted((p for p in ROOT.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime,
+                     reverse=True) if ROOT.exists() else []          # newest first
+    labels = {p.name: session_label(p) for p in folders}
+    if labels:
+        pick = st.selectbox("Saved sessions", ["-"] + list(labels), format_func=lambda k: labels.get(k, k))
         if pick != "-" and st.button("Open", width="stretch"):
             st.session_state.pid = pick
     pid = st.session_state.setdefault("pid", uuid.uuid4().hex[:8])
-    st.caption(f"Current: `{pid}`")
+    st.caption(f"Current: {labels.get(pid, 'new session')}")
     st.subheader("Settings")
     tier = st.radio("Your level", TIERS, key="tier",
                     captions=["I suggest everything", "I ask, with options", "You give exact values"])
 
 project = open_project(pid)
 
-# The way in (path 1 or 2). The orchestrator will guess it from the first message; this corrects it.
-PATHS = {None: "Not decided yet", "drone": "Design a whole drone", "part": "Make one part for my drone"}
-with st.sidebar:
-    chosen = st.radio("What are you making?", list(PATHS), format_func=PATHS.get,
-                      index=list(PATHS).index(project.path), key=f"path_{pid}",
-                      disabled=bool(project.sections["config"]),    # its fields belong to one path
-                      help="Fixed once the configuration has started. Start a new session to switch.")
-    if chosen and chosen != project.path:
-        project.choose_path(chosen, by="user", why="picked in the sidebar")
-        project.save(ROOT)
+# The way in (one part or several) is chosen by the orchestrator from the first message (choose_path).
+# The sidebar picker was removed 2026-12-14; it may come back later as 'modes'.
 
 # ------------------------------------------------------------------ stage bar
+# One part has no BOM tree to show (code writes a single box): its tab is hidden.
+shown = {s: n for s, n in STAGES.items() if not (s == "tree" and project.path == "part")}
 view = st.session_state.setdefault("view", "config")
-for col, (s, name) in zip(st.columns(len(STAGES)), STAGES.items()):
+if view not in shown:
+    view = st.session_state.view = "spec"
+for col, (s, name) in zip(st.columns(len(shown)), shown.items()):
     if col.button(f"{name} · {STATUS[project.status[s]]}", key=f"stage_{s}", width="stretch",
                   type="primary" if s == view else "secondary"):
         st.session_state.view = s
@@ -151,12 +182,7 @@ with left:
             st.info("Nothing here yet. The specialist agents will fill this in from the chat.")
         else:
             if view == "config":
-                picked = show_config(project)
-                if picked:                           # the user's own choice: a new version, re-approval needed
-                    project.set("config", "chosen", picked, by="user", why="picked in the configuration options")
-                    project.save(ROOT)
-                    add_chat(pid, "user", f"Switched the configuration to {picked}.")
-                    st.rerun()
+                show_config(project)
             elif view == "tree":
                 picked = show_tree(project)
                 if picked:                           # picking the part to make approves the tree
@@ -164,7 +190,7 @@ with left:
                         if picked != data.get("picked"):
                             project.set("tree", "picked", picked, by="user", why="picked in the BOM tree")
                         project.approve("tree")
-                    except ValueError as error:      # e.g. the configuration is not approved
+                    except ValueError as error:      # e.g. the purpose is not approved
                         st.error(str(error))
                     else:
                         project.save(ROOT)
@@ -181,12 +207,13 @@ with left:
                     st.rerun()
             else:
                 st.table([show_field(k, v) for k, v in data.items()])
+                if svg := drawing.size_box(data):    # visual guide, drawn by code from the recorded values
+                    with st.expander("Drawing", expanded=True):
+                        st.image(svg)
             todo = [] if view == "tree" else project.missing(view)   # the tree: picking approves it
             if view == "spec":                       # fields added to the form after this session started
                 todo += [f for f in Spec.model_fields if f not in data]
-                todo += [f"{f} (check it on your part and confirm it in the chat)" for f in to_confirm(data)]
-            if view == "config" and project.path == "drone" and not data.get("chosen"):
-                todo.append("a configuration to pick (options come once the mission is complete)")
+                todo += [f"{f} ({why}; confirm it in the chat)" for f, why in to_confirm(data).items()]
             if todo:                                 # approving is only possible once nothing is missing
                 st.warning("Can't approve yet. Still missing: " + ", ".join(t.replace("_", " ") for t in todo)
                            + ". Answer the questions in the chat.")
@@ -199,7 +226,7 @@ with left:
                 else:
                     project.save(ROOT)
                     if view == "config":             # the pipeline continues: the orchestrator builds the tree
-                        st.session_state.continue_with = "I approved the configuration."
+                        st.session_state.continue_with = "I approved the purpose."
                         st.session_state.view = "tree"
                     elif view == "spec":             # the pipeline continues: the orchestrator builds the BOM
                         st.session_state.continue_with = "I approved the specification."
@@ -227,8 +254,8 @@ with right:
         msgs = load_chat(pid)
         if not msgs:
             with st.chat_message("assistant"):
-                st.markdown("Do you want to design a whole drone, or make one part for a drone you "
-                            "already have? Tell me what it is for.")
+                st.markdown("What do you want to make? Tell me what it is for, and whether it is one "
+                            "part or something with several parts.")
         autoplay = st.session_state.pop("autoplay", None)     # play a new answer once, not on every rerun
         for i, m in enumerate(msgs):
             with st.chat_message(m["role"]):
@@ -248,6 +275,7 @@ with right:
                         project.save(ROOT)
                         st.session_state.autoplay = m["audio"]
                         st.rerun()
+        live = st.container()                    # this turn's message and progress line: inside the chat, in view
     if error := st.session_state.pop("voice_error", None):
         st.warning(error)
 
@@ -271,7 +299,7 @@ with right:
     prompt = typed or spoken or st.session_state.pop("continue_with", None)   # e.g. after approving
     if prompt:
         try:
-            handle_message(prompt, uploads, spoken=bool(spoken) and not typed)   # speak back only to voice
+            handle_message(prompt, uploads, live, spoken=bool(spoken) and not typed)   # speak back only to voice
         except RuntimeError as error:
             st.error(str(error))
         else:

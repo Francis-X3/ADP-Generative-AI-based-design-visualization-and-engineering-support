@@ -24,3 +24,12 @@ assert data.mass(10, "PETG") == 12.7 and data.mass(10, "Aluminium Alloy EN AW-20
 assert data.mass(10, "wood") is None
 
 print(f"ok: data consistent; lookups, fit and mass work. Options: {data.options()}")
+
+# 2026-12-14 (user): stiffness and strength for CAD/FEA, typical values the user confirms with the method.
+petg = data.properties("PETG", "3D printing")
+assert petg["strength_mpa"] == 17.5 and "across the print layers" in petg["evidence"]   # 35 x 0.5: worst direction
+assert data.properties("PETG", "laser cutting")["strength_mpa"] == 35                  # not printed: no reduction
+assert data.properties("EN AW-2007 (AlCuMgPb)", "milling")["E_mpa"] == 70000
+assert data.properties("unobtainium", "milling") is None
+assert all("not verified" in r["source"] or "by name" in r["source"] for r in data.reference())  # never sold as fact
+print("ok: material values per method, printed parts weaker across layers, every source marked")

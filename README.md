@@ -1,48 +1,43 @@
-# ADP-Generative-AI-based-design-visualization-and-engineering-support
-The repository is set for the advanced design project in AI based design and visualization and engineering support 
+# ADP Generative AI based design visualization and engineering support
 
-A local AI design assistant (TU Darmstadt PTW): a beginner describes one drone part by voice, text or photo,
-and the assistant builds a checked specification and a bill of materials comparing 3D printing, milling and
-laser cutting. The user approves every stage. Background, architecture and history:
-[ITERATIONS_2026-12-05_06.md](ITERATIONS_2026-12-05_06.md).
+## How to run it (on WS2)
 
-## How to run (on WS2)
+Cloning the code is not quite enough on its own. The Python packages, the AI models (around 40 GB) and the voice are set up by a script, so they are not stored in git.
 
-Pulling the code is not enough: the Python packages, AI models (~40 GB) and voice are installed by a setup
-script and are deliberately not in git.
-
-**First time**, on WS2:
+**The first time**, run this on WS2:
 
 ```bash
-git clone https://github.com/Francis-X3/ADP-Generative-AI-based-design-visualization-and-engineering-support.git ptw-design-agent
-cd ptw-design-agent && bash deploy/setup_ws2.sh
+git clone https://git.ptw.maschinenbau.tu-darmstadt.de/E.Cicek/adp_multimodalai_2627.git ptw-design-agent
+cd ptw-design-agent
+bash deploy/setup_ws2.sh
 ```
 
-The setup makes a Python environment, installs the packages, downloads the Piper voice, starts your own
-Ollama (port 11500, models in `~/ptw-ollama/models`), pulls the 3 models and test-calls every agent.
+The script prepares everything for you and checks that every AI agent answers. If you ever need to install the packages again, this is the line:
+
+```bash
+pip install -r requirements.txt
+```
 
 **Every time after that:**
 
-1. On WS2: `bash deploy/start_app.sh` (starts Ollama if needed, then the app on port 8502)
-2. On your laptop, in a second window: `ssh -N -L 8502:127.0.0.1:8502 WS2` (looks stuck, that's normal)
-3. Open http://localhost:8502
+1. Start the app on WS2: `bash deploy/start_app.sh`
+2. On your laptop, open a second window and connect: `ssh -N -L 8502:127.0.0.1:8502 WS2`. It will look like it is stuck. That is fine, just leave it open.
+3. Open http://localhost:8502 in your browser.
 
-**When you are done**, free the GPU for others (on WS2):
+**When you are finished**, please free the graphics card for the others on WS2:
 
 ```bash
 pkill -u $USER -f streamlit; pkill -u $USER -f 'ollama serve'
 ```
 
-**After changing code:** restart the app (Ctrl+C, then `bash deploy/start_app.sh`). Python only reads the code at start.
+**Changed some code?** Restart the app (Ctrl+C, then start it again). It only reads the code when it starts.
 
-**Self-checks** (models are faked, run anywhere): `python test_bom.py` and the other `test_*.py`.
+## What it can't do (yet)
 
-## Limits
-
-| Limit | Why | What to do |
+| Limit | Why | What you can do |
 |---|---|---|
-| Only one person can run it at a time on WS2 | Ports 11500 (Ollama, in `core/llm.py`) and 8502 (app) are fixed | One person runs it, others tunnel to it |
-| Each person downloads ~40 GB of models | Models go into your own home folder | Share one model folder if the lab allows it |
-| Needs Linux and a large NVIDIA GPU | `qwen3:32b` needs ~20 GB of GPU memory; the scripts are bash | A laptop only views the app through the tunnel |
-| Data is approximate | Prices and machine sizes are marked "not verified" in `data/` | Confirm against the FlowFactory file |
-| Models can misunderstand | Code checks + a second model (Gemma) audit every result, but not perfectly | The user approves every stage |
+| Only one person can run it on WS2 at a time | The ports are fixed | One person runs it and the others connect to it |
+| Everyone who installs it downloads about 40 GB | The models go into your own home folder | Share one model folder, if the lab allows it |
+| It needs Linux and a big NVIDIA graphics card | The main model alone needs about 20 GB of graphics memory | Use your laptop only to view the app |
+| The data is approximate | Machine sizes and material values are not verified yet | Check them against the FlowFactory file |
+| The AI can get things wrong | Code checks and a second AI review every result, but not perfectly | That is why you approve every step |

@@ -72,3 +72,81 @@ old = Project(id="old")
 old.sections["spec"] = {n: {"value": "x", "status": "given"} for n in Spec.model_fields if n != "mass_limit"}
 assert "Still missing: mass_limit" in orchestrator.design_status(old)
 print("ok: tool ValueError becomes text; new form field counts as missing in old sessions")
+
+# 6. Real run 2026-12-14: write_spec failed, and the orchestrator called it again at once (another ~90 s).
+#    Now code runs a failed tool only once per turn; the second call gets a note instead.
+calls = []
+orchestrator.RUN["write_spec"] = lambda args, conversation, project, level: calls.append(1) or "write_spec failed: x"
+replies += [(QWEN, call_spec), (QWEN, call_spec), (QWEN, {"content": "Sorry, I could not check the spec."})]
+reply = respond("go on", [], Project(id="retry"))
+assert len(calls) == 1 and reply.startswith("Sorry") and not replies
+assert "already failed in this turn" in sent[-1]["messages"][-1]["content"]
+print("ok: a failed tool is not run twice in one turn")
+
+# 7. Real run 2026-12-14: the orchestrator asked "Do you approve?" in the chat while the app hid the button
+#    because the interfaces were still 'estimated'. Its status now names what blocks, or says the button is ready.
+s = Project(id="confirm")
+s.sections["spec"] = {n: {"value": "x", "status": "given"} for n in Spec.model_fields}
+s.sections["spec"]["interfaces"] = {"value": [{"name": "clamp", "touches": "22 mm handlebar", "kind": "bore", "role": "fixed", "diameter": 22}], "status": "estimated"}
+assert "must confirm: interfaces: these are looked up" in orchestrator.design_status(s)
+assert "Ready" not in orchestrator.design_status(s)
+s.sections["spec"]["interfaces"]["status"] = "given"
+assert "Ready: the user can approve it" in orchestrator.design_status(s)
+assert "Never approve on your own" in orchestrator.ORCHESTRATOR
+print("ok: status names what blocks approval")
+
+# 8. Approval by chat or voice: only with the user's own words from the newest message, same rules as the button.
+a = Project(id="voice", path="part")
+a.status.update(config="approved", tree="approved")
+a.sections["spec"] = {n: {"value": "x", "status": "given"} for n in Spec.model_fields}
+a.sections["spec"]["interfaces"] = {"value": [{"name": "clamp", "touches": "22 mm handlebar", "kind": "bore", "role": "fixed", "diameter": 22}], "status": "estimated"}
+said = [{"role": "user", "content": "Yes that all looks right to me, go ahead with it."}]
+run = lambda **args: orchestrator.run_tool("approve", args, said, a)
+assert "must first confirm interfaces" in run(stage="spec", user_words="looks right to me")
+a.sections["spec"]["interfaces"]["status"] = "given"
+assert "not in the user's newest message" in run(stage="spec", user_words="I approve the spec")   # invented
+assert "stage 'config', 'spec' or 'bom'" in run(stage="tree", user_words="go ahead")
+assert a.status["spec"] != "approved"
+assert "Call write_bom now" in run(stage="spec", user_words="that all looks right to me, go ahead")
+assert a.status["spec"] == "approved" and any(e.action == "approved in chat" for e in a.log)
+assert "call write_bom now" in run(stage="bom", user_words="go ahead")    # BOM empty: record the answer first
+print("ok: approval by chat checks the user's words, the interfaces rule and missing fields")
+
+# 9. Real run 2026-12-14: in the spec stage the orchestrator said "I'll record that" 4 times and never called
+#    write_spec, so the answers were lost. Code now reminds it once per turn; then it records them.
+calls = []
+orchestrator.RUN["write_spec"] = lambda args, conversation, project, level: calls.append(1) or "Spec written."
+n = Project(id="nudge", path="part")
+n.status.update(config="approved", tree="approved")
+replies += [(QWEN, {"content": "I'll update the load limit to 4 kg."}),        # talks, records nothing
+            (QWEN, call_spec), (QWEN, {"content": "Recorded: 4 kg."})]
+assert respond("Let's make it 4kg", [], n) == "Recorded: 4 kg." and calls == [1] and not replies
+assert any(e.action == "nudge" for e in n.log)
+replies += [(QWEN, {"content": "PETG is a tough plastic."})]                   # purpose stage: no nudge
+assert respond("what is PETG?", [], Project(id="early", path="part")).startswith("PETG") and not replies
+print("ok: code reminds the orchestrator once to record answers in the spec stage")
+
+# 10. Real run 2026-12-14: "yes the fit is okay" was recorded as the size AND used to approve the spec in the
+#     same turn, before the user saw the result. Code refuses that approval.
+w = Project(id="same-turn", path="part")
+w.status.update(config="approved", tree="approved")
+w.sections["spec"] = {f: {"value": "x", "status": "given"} for f in Spec.model_fields}
+said = [{"role": "user", "content": "yes the fit is okay"}]
+w.record("user", "orchestrator", "ask", "yes the fit is okay")
+w.set("spec", "size_limit", {"value": [250, 100, 20], "status": "given"}, by="spec_specialist", why="yes")
+assert "was just recorded" in orchestrator.run_tool("approve", {"stage": "spec", "user_words": "yes the fit is okay"}, said, w)
+w.record("user", "orchestrator", "ask", "yes that works")
+said = [{"role": "user", "content": "yes that works"}]
+assert "The user approved spec" in orchestrator.run_tool("approve", {"stage": "spec", "user_words": "yes that works"}, said, w)
+print("ok: an answer recorded in this turn can't also approve the stage")
+
+# 11. System check 2026-12-14: a click message must not approve by chat; an approved stage just moves on.
+c = Project(id="click", path="part")
+c.status.update(config="approved", tree="approved")
+c.sections["spec"] = {f: {"value": "x", "status": "given"} for f in Spec.model_fields}
+click = [{"role": "user", "content": "I picked the bracket to design."}]
+assert "written by the app" in orchestrator.run_tool("approve", {"stage": "spec", "user_words": "I picked the bracket"}, click, c)
+c.status["spec"] = "approved"
+done = [{"role": "user", "content": "I approved the specification."}]
+assert "already approved. Call write_bom now" in orchestrator.run_tool("approve", {"stage": "spec", "user_words": "x"}, done, c)
+print("ok: click messages can't approve; an already approved stage moves on")

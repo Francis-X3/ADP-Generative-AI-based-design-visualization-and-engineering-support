@@ -62,20 +62,27 @@ def machines() -> dict[str, dict]:
 
 @lru_cache(maxsize=1)
 def reference() -> list[dict]:
-    return [{**row, "density_g_cm3": float(row["density_g_cm3"])} for row in _read("reference.csv")]
+    return [{**row, **{k: _number(row[k]) for k in ("density_g_cm3", "E_mpa", "strength_mpa", "across_layers")}}
+            for row in _read("reference.csv")]
+
+
+def properties(material: str, process: str) -> dict | None:
+    """Stiffness and strength for CAD/FEA (2026-12-14, user: typical values, the user confirms them).
+    3D printing: the strength across the layers counts, because the print direction isn't known before CAD."""
+    ref = material_data(material)
+    if not ref or ref["strength_mpa"] is None:
+        return None
+    printed = process == "3D printing" and ref["across_layers"]
+    strength = round(ref["strength_mpa"] * (ref["across_layers"] if printed else 1), 1)
+    note = f", x {ref['across_layers']:g} across the print layers" if printed else ""
+    return {"material": ref["material"], "E_mpa": ref["E_mpa"], "strength_mpa": strength,
+            "evidence": f"{ref['strength_mpa']:g} MPa{note}; {ref['source']}"}
 
 
 @lru_cache(maxsize=1)
 def hardware() -> dict[str, dict]:
     """Screws, nuts, inserts, standoffs the BOM may use, by id (e.g. 'screw_m3x8')."""
     return {row["id"]: {**row, "mass_g": float(row["mass_g"])} for row in _read("hardware.csv")}
-
-
-@lru_cache(maxsize=1)
-def configurations() -> dict[str, dict]:
-    """Drone types for Level 0 of the BOM tree, by type (e.g. 'quadplane'). From research, not verified."""
-    return {row["type"]: {**row, "components": [c.strip() for c in row["components"].split(";")]}
-            for row in _read("configurations.csv")}
 
 
 @lru_cache(maxsize=1)
@@ -149,11 +156,9 @@ def validate() -> list[str]:
     """Problems in the CSV files, as sentences. Run after every edit."""
     problems = [f"reference.csv: {r['material']} needs a density above 0"
                 for r in reference() if r["density_g_cm3"] <= 0]
+    problems += [f"reference.csv: {r['material']} needs E and strength above 0"
+                 for r in reference() if not (r["E_mpa"] or 0) > 0 or not (r["strength_mpa"] or 0) > 0]
     problems += [f"hardware.csv: {h['id']} needs a mass above 0" for h in hardware().values() if h["mass_g"] <= 0]
-    problems += [f"configurations.csv: {t} needs hover yes/no, cruise low/high, a source and components"
-                 for t, c in configurations().items()
-                 if c["hover"] not in ("yes", "no") or c["cruise"] not in ("low", "high")
-                 or not c["source"] or len(c["components"]) < 3]
     for row in materials():
         problems += [f"machines.csv: FlowFactory names {m!r}, but it is not listed"
                      for m in row["machines"] if m not in machines()]

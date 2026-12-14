@@ -9,19 +9,24 @@ No models, no Streamlit, no prompts: other blocks read and write this.
 """
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 Status = Literal["draft", "approved", "needs_recheck"]
-# The two ways in (decided 2026-12-10): design a whole drone, or make one part for a drone you have.
-EntryPath = Literal["drone", "part"]
+# The two ways in (generalised 2026-12-13): an assembly of several parts (BOM tree, the user picks one part),
+# or one part (no tree: purpose -> spec).
+EntryPath = Literal["assembly", "part"]
 
 # Which sections are built from which. A change re-checks everything downstream, however far.
 # Target order (A): config -> tree (BOM tree) -> spec (the picked part) -> process -> cad -> fea
 # shortcut: "bom" is still v1's method comparison for the picked part; the process specialist
 # replaces it in step (e).
 DEPENDS_ON = {"config": [], "tree": ["config"], "spec": ["tree"], "bom": ["spec"]}
+
+
+# Functions told about every logged event, e.g. the app's one-line progress display. Set by the app only.
+listeners: list[Callable[["Event"], None]] = []
 
 
 def downstream(section: str) -> list[str]:
@@ -66,6 +71,11 @@ class Project(BaseModel):
     status: dict[str, Status] = {name: "draft" for name in DEPENDS_ON}
     timeline: list[Change] = []
     log: list[Event] = []
+
+    @field_validator("path", mode="before")
+    @classmethod
+    def _old_path(cls, path):            # sessions saved before 2026-12-13 called the assembly path "drone"
+        return "assembly" if path == "drone" else path
 
     def set(self, section: str, field: str, value: Any, by: str, why: str) -> None:
         """Change one value. Never overwrites history: the old value stays on the timeline."""
@@ -114,6 +124,10 @@ class Project(BaseModel):
     def record(self, caller: str, callee: str, action: str, detail: str = "") -> None:
         """Add one call to the info-flow log."""
         self.log.append(Event(at=_now(), caller=caller, callee=callee, action=action, detail=detail))
+        # Live trace in the app's window: log.jsonl is only saved after a message, so a stuck call was invisible.
+        print(f"[{self.id}] {caller} -> {callee} [{action}] {' '.join(detail.split())[:200]}", flush=True)
+        for listen in listeners:
+            listen(self.log[-1])
 
     def save(self, root: str = "sessions") -> Path:
         """Two files: design.json is shared by every agent, log.jsonl only records the calls."""

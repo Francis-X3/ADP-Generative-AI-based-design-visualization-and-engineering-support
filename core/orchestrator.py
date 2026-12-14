@@ -7,24 +7,26 @@ How a turn works (the "agent loop"):
 Limits: it can only use the tools listed in TOOLS, and at most MAX_STEPS tool rounds per turn,
 so it can never loop forever. Every request and result is in the call log.
 """
-from core.agents import write_bom, write_config, write_spec, write_tree
+from core import configuration
+from core.agents import APP_SAYS, write_bom, write_config, write_spec, write_tree
 from core.levels import DEFAULT, rules
 from core.llm import chat, tool
-from core.schemas import Spec
+from core.schemas import Spec, quotes, to_confirm
 from core.state import Project
 
-# Path 2's first message can need 4 rounds: way in, configuration, tree, spec.
+# A first message can need 4 rounds: way in, purpose, tree (assembly) or spec (one part), then spec.
 MAX_STEPS = 4
 
 ORCHESTRATOR = (
-    "You are the orchestrator of a design assistant for drones. There are two ways in: design a whole "
-    "drone ('drone'), or make one part for a drone the user already has ('part').\n"
+    "You are the orchestrator of a design assistant for parts and objects made in a lab. There are two "
+    "ways in: an object made of several parts ('assembly'), or one single part ('part').\n"
     "- First the way in: if the user's first message makes it clear, call choose_path; if not, ask.\n"
-    "- Then the configuration (which kind of drone): call write_config with every new answer about the "
-    "mission ('drone') or about the user's own drone and the part ('part'). Never fill it in yourself.\n"
-    "- When the configuration is approved, call write_tree: it breaks the drone down into a BOM tree. "
-    "If the user asks to change the tree (add, remove or change a box), call write_tree again.\n"
-    "- The user picks ONE part to make in the tree (left panel). Only then go on with that part's spec.\n"
+    "- Then the purpose: call write_config with every new answer about what the user makes, what it is "
+    "for, where it is used and what it attaches to. Never fill it in yourself.\n"
+    "- Assembly only: when the purpose is approved, call write_tree: it breaks the object down into a BOM "
+    "tree. If the user asks to change the tree (add, remove or change a box), call write_tree again. The "
+    "user picks ONE part to make in the tree (left panel). Only then go on with that part's spec.\n"
+    "- One part: there is no tree. Once the purpose is recorded, go on with the spec.\n"
     "- When the user describes the part or gives new or changed details, call write_spec. "
     "Never write spec values yourself.\n"
     "- After write_spec, ask about the missing field(s) exactly as 'How to ask' below says for this "
@@ -37,20 +39,23 @@ ORCHESTRATOR = (
     "carry on; never ask them to confirm it again and again.\n"
     "- When the spec is approved and the methods are not compared (or must be again), call write_bom.\n"
     "- If the auditor still disagrees, tell the user in one sentence and ask them to check.\n"
-    "- Never claim a configuration, tree, spec or comparison was made or changed unless a tool said so."
+    "- Never mention code checks, errors, retries or tools to the user. Just ask for what is still needed.\n"
+    "- The user approves a stage with the button in the left panel or in their own words (typed or "
+    "spoken), e.g. 'that looks right, go ahead'. Only then call approve, with their exact words. Never "
+    "approve on your own, and not when they only answered a question. If something is still open, say what.\n"
+    "- Never claim a purpose, tree, spec or comparison was made or changed unless a tool said so."
 )
 
 TOOLS = [tool("choose_path",
-              "Record the way in: 'drone' = design a whole drone, 'part' = make one part for a drone the "
-              "user already has.",
-              path="'drone' or 'part'", reason="what the user said that shows it"),
+              "Record the way in: 'assembly' = an object made of several parts, 'part' = one single part.",
+              path="'assembly' or 'part'", reason="what the user said that shows it"),
          tool("write_config",
-              "Hand the conversation to the configuration specialist: for 'drone' it collects the mission "
-              "and ranks 2-3 drone configurations; for 'part' it records the user's drone and the part "
-              "(checked by code and by an auditor). Use it whenever the user gave new mission or drone details.",
-              reason="what the user just said that the configuration needs"),
+              "Hand the conversation to the purpose specialist: it records what the user makes, what it is "
+              "for, where it is used and what it attaches to (checked by code and by an auditor). Use it "
+              "whenever the user gave new details about these.",
+              reason="what the user just said that the purpose needs"),
          tool("write_tree",
-              "Hand the approved configuration to the BOM tree specialist, who breaks the drone down into "
+              "Assembly only. Hand the approved purpose to the BOM tree specialist, who breaks the object into "
               "components and pieces (name, count, make or buy, material class), checked by code and by an "
               "auditor. Also use it when the user asks to change the tree.",
               reason="why the tree is needed now, or the change the user asked for"),
@@ -62,60 +67,103 @@ TOOLS = [tool("choose_path",
               "Hand the approved spec of the picked part to the BOM specialist, who compares 3D printing, milling and laser "
               "cutting, picks hardware and recommends a method (checked by code and by an auditor). "
               "Only works once the spec is approved.",
-              reason="why the BOM is needed now")]
+              reason="why the BOM is needed now"),
+         tool("approve",
+              "The user approved the current stage in their own words in their NEWEST message. Code checks the "
+              "words and the same rules as the approve button.",
+              stage="'config' (the purpose), 'spec' or 'bom'", user_words="the user's exact words that approve it")]
 
 # Our code runs the tools. The model only names one; it can't run anything else.
 RUN = {"choose_path": lambda args, conversation, project, level: choose_path(args, project),
        "write_config": lambda args, conversation, project, level: write_config(conversation, project),
        "write_tree": lambda args, conversation, project, level: write_tree(conversation, project),
        "write_spec": lambda args, conversation, project, level: write_spec(conversation, project, level),
-       "write_bom": lambda args, conversation, project, level: write_bom(project)}
+       "write_bom": lambda args, conversation, project, level: write_bom(project),
+       "approve": lambda args, conversation, project, level: approve(args, conversation, project)}
 
 
 def choose_path(args: dict, project: Project) -> str:
-    """The way in. Can't switch once the configuration has started: its fields belong to one path."""
+    """The way in. Can't switch once the purpose has started: its fields belong to one path."""
     path = args.get("path")
-    if path not in ("drone", "part"):
-        return f"choose_path needs path 'drone' or 'part', got {path!r}."
+    if path not in ("assembly", "part"):
+        return f"choose_path needs path 'assembly' or 'part', got {path!r}."
     if project.path and path != project.path and project.sections["config"]:
-        return (f"The configuration was already started for '{project.path}'. To switch, the user starts a "
+        return (f"The purpose was already started for '{project.path}'. To switch, the user starts a "
                 "new session. Tell the user.")
     project.choose_path(path, by="orchestrator", why=args.get("reason") or "from the conversation")
     return f"Way in recorded: {path}. Now call write_config with what the user said."
+
+
+def _changed_this_turn(project: Project, stage: str) -> bool:
+    """Did a specialist change this stage since the user's newest message?"""
+    for e in reversed(project.log):
+        if e.caller == "user" and e.action == "ask" and e.detail != "(continue)":
+            return False
+        if e.action == "set" and e.caller != "code" and e.detail.startswith(f"{stage}."):
+            return True
+    return False
+
+
+def approve(args: dict, conversation: list[dict], project: Project) -> str:
+    """Approval by chat or voice (2026-12-14). Same rules as the button, plus: the words must be the user's own,
+    from their newest message, so the model can't approve on its own or reuse an old 'yes'."""
+    stage, words = args.get("stage"), (args.get("user_words") or "").strip()
+    if stage not in ("config", "spec", "bom"):
+        return "approve needs stage 'config', 'spec' or 'bom'. The tree is approved by picking a part in it."
+    after = {"config": "write_tree" if project.path == "assembly" else "write_spec", "spec": "write_bom"}
+    if project.status[stage] == "approved":       # e.g. the button already did it ("I approved the specification.")
+        return f"{stage} is already approved." + (f" Call {after[stage]} now." if stage in after else "")
+    if conversation[-1]["content"].startswith(APP_SAYS):
+        return "Not approved: that message was written by the app for a click, not by the user. Ask them."
+    if not quotes(words, conversation[-1]["content"]):
+        return (f"Not approved: {words!r} is not in the user's newest message. Ask them whether they approve.")
+    if stage == "spec" and (open_ := to_confirm(project.sections["spec"])):
+        return f"Not approved: the user must first confirm {'; '.join(f'{f}: {w}' for f, w in open_.items())}."
+    if _changed_this_turn(project, stage):      # real run 2026-12-14: "yes the fit is okay" set a value AND approved
+        return (f"Not approved: the user's newest message was an answer and was just recorded in {stage}. They have "
+                f"not seen the result yet: show it in short and ask whether they approve.")
+    if missing := project.missing(stage):        # real run 2026-12-14: 'okay that works' answered a question
+        tool = {"config": "write_config", "spec": "write_spec", "bom": "write_bom"}[stage]
+        return (f"Not approved: {stage} still misses {', '.join(missing)}. The user's words answer your question: "
+                f"call {tool} now so their answer is recorded. Don't mention this to the user.")
+    project.approve(stage, by="user")           # raises if an earlier stage isn't approved
+    project.record("user", "state", "approved in chat", f"{stage}: {words!r}")
+    return (f"The user approved {stage} ({words!r}). Call {after[stage]} now." if stage in after
+            else f"The user approved {stage} ({words!r}). The design is complete for now.")
 
 
 def _last_change(project: Project, section: str, by: str | None = None) -> int:
     return max((c.version for c in project.timeline if c.section == section and by in (None, c.by)), default=0)
 
 
-WAYS = {"drone": "design a whole drone", "part": "make one part for a drone the user has"}
+WAYS = {"assembly": "an object made of several parts", "part": "one single part"}
 
 
 def config_status(project: Project) -> str:
-    """One line about the way in and the configuration."""
+    """One line about the way in and the purpose."""
     if project.path is None:
         return ("Way in: not decided. If the user's message makes it clear, call choose_path; otherwise ask "
-                "whether they design a whole drone or make one part for a drone they have.")
+                "whether they make an object of several parts or one single part.")
     way, config, status = WAYS[project.path], project.sections["config"], project.status["config"]
     if not config:
-        return f"Way in: {way}. Configuration: not started. Call write_config with what the user said."
+        return f"Way in: {way}. Purpose: not started. Call write_config with what the user said."
     if status == "approved":
-        what = config.get("chosen") or (config.get("drone_type") or {}).get("value")
-        return f"Way in: {way}. Configuration: approved ({what})."
-    if config.get("options"):
-        return (f"Way in: {way}. Configuration: options ready, chosen {config.get('chosen')}. Ask the user to "
-                "compare them in the left panel and approve.")
-    return f"Way in: {way}. Configuration: in progress. Call write_config with every new answer."
+        return f"Way in: {way}. Purpose: approved ({configuration.name(config)})."
+    if not project.missing("config"):
+        return f"Way in: {way}. Purpose: complete. Ask the user to check it in the left panel and approve."
+    return f"Way in: {way}. Purpose: in progress. Call write_config with every new answer."
 
 
 def tree_status(project: Project) -> str:
     """One line about the BOM tree and the picked part."""
     t = project.sections["tree"]
+    if project.path == "part":
+        return "BOM tree: none, one part only."
     if not t:
         return ("BOM tree: not built yet. Call write_tree." if project.status["config"] == "approved"
-                else "BOM tree: waits for the configuration.")
+                else "BOM tree: waits for the purpose.")
     if _last_change(project, "config") > _last_change(project, "tree", by="tree_specialist"):
-        return "BOM tree: the configuration changed after the tree was built. Call write_tree to rebuild it."
+        return "BOM tree: the purpose changed after the tree was built. Call write_tree to rebuild it."
     if project.status["tree"] == "approved":
         part = next(n["name"] for n in t["nodes"] if n["id"] == t["picked"])
         return f"BOM tree: done. Picked part: {part}. Work on its spec."
@@ -132,8 +180,13 @@ def design_status(project: Project) -> str:
         return "\n".join(lines)
     # A field the spec doesn't have yet (added to the form after this session started) counts as missing.
     todo = [name for name in Spec.model_fields if spec.get(name, {}).get("status", "missing") == "missing"]
+    confirm = to_confirm(spec)          # the same rule that hides the app's approve button
     lines.append(f"Spec: {project.status['spec']}. "
-                 + (f"Still missing: {', '.join(todo)}." if todo else "Nothing missing."))
+                 + (f"Still missing: {', '.join(todo)}. " if todo else "Nothing missing. ")
+                 + ("The user must confirm: " + "; ".join(f"{f}: {w}" for f, w in confirm.items()) + ". "
+                    if confirm else "")
+                 + ("Ready: the user can approve it (button or in their own words)."
+                    if not todo and not confirm and project.status["spec"] != "approved" else ""))
     # shortcut: "Methods" is v1's comparison (section "bom"); the process specialist replaces it in step (e).
     if project.status["spec"] != "approved":
         lines.append("Methods: compared once the user approves the spec in the left panel." if not todo else "")
@@ -145,7 +198,8 @@ def design_status(project: Project) -> str:
         lines.append("Methods: approved. The design is complete for now.")
     else:
         lines.append(f"Methods: compared, chosen method {project.sections['bom'].get('chosen_method')}. "
-                     "Ask the user to compare the methods in the left panel and approve.")
+                     "Ask the user to compare the methods in the left panel, check the chosen method's "
+                     "material values (typical, not verified) and approve.")
     return "\n".join(line for line in lines if line)
 
 
@@ -160,6 +214,17 @@ def run_tool(name: str, args: dict, conversation: list[dict], project: Project,
         return f"{name} failed: {error}"
 
 
+NUDGE = ("(Note from the code, not the user:) You answered without calling write_spec. If the user's newest "
+         "message gives, changes or accepts any value, call write_spec now, or it is lost. If it only asks a "
+         "question, give the same answer again.")
+
+
+def _spec_open(project: Project) -> bool:
+    """The spec is being filled in: purpose and tree approved, spec not approved yet."""
+    s = project.status
+    return s["config"] == s["tree"] == "approved" and s["spec"] != "approved"
+
+
 def respond(prompt: str, history: list[dict], project: Project, level: str = DEFAULT) -> str:
     """One user turn: the orchestrator may call tools, then answers in text."""
     conversation = list(history) + [{"role": "user", "content": prompt}]
@@ -167,13 +232,29 @@ def respond(prompt: str, history: list[dict], project: Project, level: str = DEF
     turns = list(history)
     message = chat("orchestrator", prompt, project, system=system, history=turns, tools=TOOLS, caller="user")
     turns.append({"role": "user", "content": prompt})
+    failed, called, nudged = set(), set(), False   # failed tools are not retried at once: the long wait repeats
     for _ in range(MAX_STEPS):
         if not message.get("tool_calls"):
+            if not nudged and "write_spec" not in called and _spec_open(project):
+                # Real run 2026-12-14: 4 turns of "I'll record / update that" with no write_spec: answers lost.
+                nudged = True
+                project.record("code", "orchestrator", "nudge", "answered without write_spec in the spec stage")
+                turns += [message, {"role": "user", "content": NUDGE}]
+                message = chat("orchestrator", None, project, system=system, history=turns, tools=TOOLS,
+                               caller="code")
+                continue
             return message.get("content") or "Sorry, I lost my train of thought. Could you say that again?"
         turns.append(message)
         for call in message["tool_calls"]:
             name = call["function"]["name"]
-            result = run_tool(name, call["function"].get("arguments") or {}, conversation, project, level)
+            called.add(name)
+            if name in failed:
+                result = (f"{name} already failed in this turn; it was not run again. Tell the user in one "
+                          "sentence what could not be done and ask them about it.")
+            else:
+                result = run_tool(name, call["function"].get("arguments") or {}, conversation, project, level)
+                if result.startswith(f"{name} failed:"):
+                    failed.add(name)
             project.record(name, "orchestrator", "tool_result", result)
             turns.append({"role": "tool", "tool_name": name, "content": result})
         system = f"{ORCHESTRATOR}\n{rules(level)}\n{design_status(project)}"     # the spec may have changed

@@ -34,6 +34,7 @@ printed, milled, laser = rows["3D printing"], rows["milling"], rows["laser cutti
 assert printed["machine"] == "Bambu Lab X1C" and printed["part_g"] == 11.4      # 9 cm3 x 1.27 g/cm3
 assert printed["hardware_g"] == 2.5 and printed["recommended"]
 assert milled["machine"] == "DMG MORI CMX 600 V" and milled["part_g"] == 25.7  # 9 cm3 x 2.85 g/cm3 = 25.65
+assert printed["values"]["strength_mpa"] == 17.5 and milled["values"]["strength_mpa"] == 220   # what CAD/FEA get
 assert milled["stock"] == "25 x 40 mm profile, 43 mm long"                     # smallest profile that fits
 assert "total_eur" not in milled and "order_eur" not in printed                 # cost removed (2026-12-10)
 assert "part_g" not in laser and laser["reason"] == "the part is 3D, not flat"  # impossible: no numbers

@@ -27,9 +27,10 @@ def given(value, **extra):
 
 
 spec = {"part_type": given("camera mount"), "connects_to": given("5 inch quad frame, M3"),
-        "holds": given("GoPro Hero 11"), "load_case": given(["crash"]), "mounting": given("3-prong GoPro mount, M5"),
+        "holds": given("GoPro Hero 11"), "load_case": given(["crash"]), "interfaces": given([{"name": "frame side", "touches": "frame", "kind": "screw holes", "role": "fixed", "count": 2, "diameter": 3.2, "spacing": 20, "screw": "M3"},
+                                {"name": "camera side", "touches": "GoPro", "kind": "contact face", "role": "load", "count": None, "diameter": None, "spacing": None, "screw": None}]),
         "key_dimensions": given([{"name": "prong gap", "value": 3.2, "unit": "mm", "tolerance": ""}] * 2), "made_with": given("3D print, PETG"),
-        "carried_mass": given(154, unit="g"), "mass_limit": given(30, unit="g"), "size_limit": given([40, 40, 30], unit="mm"), "quantity": given(2)}
+        "carried_mass": given(154, unit="g"), "mass_limit": given(30, unit="g"), "size_limit": given([40, 40, 30], unit="mm"), "quantity": given(2), "safety_factor": given(10)}
 bom = {"part_size_mm": [38, 30, 25], "volume_cm3": 9, "volume_reason": "L-bracket, 3 mm walls",
        "methods": [
            {"process": "3D printing", "material": "PETG", "possible": True, "reason": "any shape",

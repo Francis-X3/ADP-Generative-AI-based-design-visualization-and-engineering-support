@@ -9,15 +9,15 @@ from pydantic import BaseModel
 from core import bom, configuration, data, tree
 from core.audit import audited
 from core.levels import DEFAULT, spec_rules
-from core.schemas import FORM, Spec, check, design_load, missing, parse, to_confirm
+from core.schemas import PATCH_FORM, Spec, check, check_fields, design_load, merge, missing, suggest_factor, to_confirm
 from core.state import Project
 
 # made_with may leave the choice open: the BOM compares all methods anyway.
 ANY_METHOD = re.compile(r"\b(any|all|every|open|compare)\b", re.IGNORECASE)
 
 IMAGE_READER = (
-    "You read photos and sketches for someone designing a drone part. Describe in plain words:\n"
-    "- what the image shows (part, drone, sketch)\n"
+    "You read photos and sketches for someone designing a part or object. Describe in plain words:\n"
+    "- what the image shows (a part, the thing it attaches to, a sketch)\n"
     "- every dimension written on it, with unit, marked 'given'\n"
     "- sizes you can only judge by eye, marked 'estimated' (a photo without a scale can't be measured)\n"
     "- anything you could not read with certainty\n"
@@ -25,44 +25,64 @@ IMAGE_READER = (
 )
 
 SPEC_SPECIALIST = (
-    "You are the spec specialist. From the conversation, fill in the spec of ONE drone part.\n"
-    "- status 'given': the user said it or accepted a suggestion. evidence = the user's exact words, "
-    "copied letter for letter from their messages.\n"
+    "You are the spec specialist. From the conversation, fill in the spec of ONE part.\n"
+    "- status 'given': the user stated the value themselves. evidence = the user's exact words, copied "
+    "letter for letter from their messages.\n"
+    "- status 'accepted': the assistant suggested the value and the user agreed. evidence = their words of "
+    "acceptance (e.g. 'okay all of them sound fine'), never the assistant's suggestion.\n"
+    "- A value you don't know is 'missing' with value null. Never write 0 for unknown.\n"
     "- status 'estimated': only for values you can work out from what the user said "
-    "(e.g. a GoPro weighs about 120 g). evidence = how you worked it out.\n"
+    "(e.g. a typical smartphone weighs about 200 g). evidence = how you worked it out.\n"
     "- status 'missing': not known yet. Leave value empty. Never guess: the user will be asked. "
-    "evidence = what exactly is still needed, e.g. 'user gave a 200 mm motor diagonal; height and "
-    "footprint (length x width) still needed'.\n"
-    "- Convert units yourself (20 cm = 200 mm). A range like '300 to 400 g' is 'estimated' at its upper end.\n"
-    "- carried_mass is the weight of the item in 'holds' (e.g. the motor), NOT the part's own weight. "
+    "evidence = what exactly is still needed, e.g. 'user gave a 200 mm length; width and height "
+    "still needed'.\n"
+    "- Sizes in mm: convert yourself (20 cm = 200 mm). Masses: write the number as the user said it and set "
+    "unit 'g' or 'kg'; code converts. A range like '300 to 400 g' is 'estimated' at its upper end.\n"
+    "- carried_mass is the weight of the item in 'holds' (e.g. the phone, the books), NOT the part's own weight. "
     "mass_limit is the part's own maximum weight (e.g. 'keep it at 50 g' -> 50).\n"
     "- If the user leaves the method open ('any method', 'compare all', 'I don't mind'), made_with = "
     "'any method', status 'given'.\n"
-    "- If a part was picked from the BOM tree, start from it: part_type = its name, quantity = its count, "
-    "holds = what hangs on it, connects_to = the box or drone it sits on, made_with = its material class. "
-    "These are 'estimated' with evidence 'from the BOM tree: ...' until the user confirms or changes them.\n"
+    "- If a part was picked from the BOM tree, code has already written part_type and quantity from it: "
+    "change them only if the user says otherwise. Start the rest from it: holds = what hangs on it, "
+    "connects_to = the box or object it sits on, made_with = its material class, 'estimated' with evidence "
+    "'from the BOM tree: ...' until the user confirms or changes them.\n"
+    "- interfaces: one entry per place the part touches something. Mark which side is held ('fixed') and "
+    "where the weight comes in ('load'); e.g. a shelf bracket: wall side = screw holes, fixed; shelf side = "
+    "contact face or screw holes, load. Numbers the user states are 'given'; numbers you look up (mounting "
+    "patterns list) or work out are 'estimated' until the user confirms them ('accepted', with their "
+    "words). Unknown numbers are null, never 0.\n"
     "Start from the current spec and apply the user's NEWEST message first: it usually answers the "
-    "question the assistant just asked. Keep all other values unless the conversation changes them."
+    "question the assistant just asked.\n"
+    "- Answer with CHANGES ONLY: a field you don't change is null. If the current spec is empty, fill "
+    "every field you can (status 'missing' where unknown). Never repeat an unchanged field."
 )
 
 
 # What Gemma must check on every spec. Each item is a mistake seen in a real run or a rule we decided.
 SPEC_CHECKLIST = [
     "part_type names a specific kind of part (e.g. 'camera mount'), not just 'mount' or 'holder'.",
-    "connects_to is the drone side the part attaches to (frame, arm, stack), NOT the item it holds. "
+    "connects_to is what the part attaches to (a handlebar, a wall, a frame), NOT the item it holds. "
     "If the user said what it attaches to, connects_to must not be 'missing'.",
     "holds is the item the part carries, named as exactly as the user did (model, not just brand), "
     "and carried_mass belongs to that item.",
-    "load_case holds only cases that really apply to this part (e.g. crash and vibration for an arm, not "
-    "heat for a mount far from motors), and is 'given' only if the user chose them.",
-    "mounting matches what the part holds or attaches to (e.g. a 2207 motor -> 16 x 16 mm, M3) and comes "
-    "from the mounting patterns list, unless the user said otherwise.",
-    "Every 'given' value really is what the user said, and nothing the user said was left out or ignored.",
+    "load_case holds only cases that really apply to this part (e.g. drop and vibration for a bike "
+    "holder, static load for a shelf bracket, not heat far from any heat source), and is 'given' only if "
+    "the user chose them.",
+    "interfaces match connects_to and holds (e.g. a 22 mm handlebar -> a 22 mm bore, fixed; the phone "
+    "side -> contact face, load), and their numbers come from the user or the mounting patterns list.",
+    "Every 'given' value really is what the user said themselves; a value the user only agreed to is "
+    "'accepted', not 'given'. Nothing the user said was left out or ignored.",
     "Every 'estimated' value is reasonable and its evidence explains how it was estimated.",
+    "The changed fields reflect the user's NEWEST message: every value it gives or changes was changed.",
+    "carried_mass is what ONE piece carries: if several identical pieces share one load (2 brackets under "
+    "one board), it is the total divided by their number; if each holds its own item, that item's mass.",
     "Nothing was guessed: anything the user did not say and that can't be worked out is 'missing'.",
     "Values taken from the BOM tree fit the picked part: the right part, its count, what it holds, what it "
     "connects to and its material class. Say if any of them does not work for this part.",
 ]
+
+
+APP_SAYS = ("I picked the ", "I approved the ", "Approved the ", "Switched the method to ")   # app.py's click messages
 
 
 def read_images(paths: list[str], user_text: str, project: Project) -> tuple[str, list[str]]:
@@ -75,13 +95,21 @@ def read_images(paths: list[str], user_text: str, project: Project) -> tuple[str
 def _from_chat(conversation: list[dict], section: str, project: Project) -> tuple[str, str]:
     """What a form-filling specialist gets from the chat: (everything the user said, the task's start).
     A real run without the 'NEWEST message' lines copied the current spec unchanged for 4 turns."""
-    user_text = "\n".join(m["content"] for m in conversation if m["role"] == "user")
-    chat_text = "\n".join(f"{m['role']}: {m['content']}" for m in conversation if m["role"] in ("user", "assistant"))
+    # Messages the app writes for a click ("I picked the wood board ... to design.") are not the user's words:
+    # a real run 2026-12-14 used one as evidence for the screws and the material.
+    # Real runs 2026-12-14: a click line labelled as a click was still quoted 6 times, because the task also
+    # called it "the user's NEWEST message". Click lines are left out; the picked part comes from the tree hand-over.
+    said = [m for m in conversation if m["role"] in ("user", "assistant")
+            and not (m["role"] == "user" and m["content"].startswith(APP_SAYS))]
+    user_text = "\n".join(m["content"] for m in said if m["role"] == "user")
+    chat_text = "\n".join(f"{m['role']}: {m['content']}" for m in said)
+    newest = ("(no new words: the user clicked a button in the app, e.g. picked a part or approved)"
+              if conversation[-1]["content"].startswith(APP_SAYS) else conversation[-1]["content"])
     asked = next((m["content"] for m in reversed(conversation[:-1]) if m["role"] == "assistant"), "nothing yet")
     return user_text, (f"Conversation:\n{chat_text}\n\n"
                        f"Current {section} (empty = first time):\n{json.dumps(project.sections[section], indent=1)}\n\n"
                        f"The assistant last asked: {asked}\n"
-                       f"The user's NEWEST message: {conversation[-1]['content']}\n\n"
+                       f"The user's NEWEST message: {newest}\n\n"
                        f"Update the {section} with the newest message first, then check the rest of the "
                        "conversation. Fields the conversation doesn't settle must be 'missing'.")
 
@@ -105,10 +133,10 @@ def _report(section: str, form, before: int, conversation: list[dict], objection
                    "question again: tell the user what you understood and ask them to say it as the field needs.")
     if todo := missing(form):
         # Say WHAT is needed per field, so the orchestrator asks the right question instead of 'is this correct?'
-        first = todo[0]
-        report += (f" Still missing: {', '.join(todo)}. Ask the user about {first} as the level rules say. "
-                   f"{first} needs: {type(form).model_fields[first].description.rstrip('.')}. "
-                   f"So far: {getattr(form, first).evidence or 'nothing said'}.")
+        fields = type(form).model_fields
+        report += (f" Still missing: {', '.join(todo)}. Ask the user about ALL of them in one message, as the "
+                   "level rules say. " + " ".join(f"{f} needs: {fields[f].description.rstrip('.')} (so far: "
+                                                  f"{getattr(form, f).evidence or 'nothing said'})." for f in todo))
     if objections:
         report += f" The auditor still disagrees: {objections[0]}"
     return report
@@ -118,27 +146,43 @@ def write_spec(conversation: list[dict], project: Project, level: str = DEFAULT)
     """Fill or update the spec from the chat, audited, then write each field into the design.
     The level changes how load cases and key dimensions are filled (core/levels.py).
     Returns a short report for the orchestrator: what is still missing, and any open objections."""
+    picked = project.sections["tree"].get("picked")
+    if picked and project.path != "part":
+        _from_tree(project, picked)              # name and count: certain from the tree, so code writes them
     user_text, task = _from_chat(conversation, "spec", project)
-    if picked := project.sections["tree"].get("picked"):        # the hand-over from the BOM tree
+    if picked and project.path != "part":       # the hand-over from the BOM tree; one part: the chat says it all
         task += f"\n\n{_picked_part(project, picked)}"
     patterns = "\n".join(f"- {m['kind']} {m['size_class']}: {m['pattern']}, {m['screw']}"
                          for m in data.mounting_patterns())
     task += f"\n\nMounting patterns list:\n{patterns}"
 
+    current = dict(project.sections["spec"])
+
     def validate(answer: str) -> list[str]:
-        spec, errors = parse(answer)
-        return errors or check(spec, user_text, level)
+        spec, changed, errors = merge(current, answer)
+        if errors:
+            return errors
+        # The whole spec gets every rule except the quote check; changed fields get the quote check too
+        # (unchanged ones passed it when they were written).
+        return list(dict.fromkeys(check(spec) + check_fields([(n, getattr(spec, n)) for n in changed], user_text)))
+
+    def present(answer: str) -> str:
+        spec, changed, _ = merge(current, answer)
+        return f"Changed fields: {', '.join(changed) or 'none'}\nThe whole spec after the change:\n{spec.model_dump_json(indent=1)}"
 
     answer, objections = audited("spec_specialist", task, project, system=f"{SPEC_SPECIALIST}\n{spec_rules(level)}",
-                                 schema=FORM, validate=validate, checklist=SPEC_CHECKLIST)
-    spec = Spec.model_validate_json(answer)
+                                 schema=PATCH_FORM, validate=validate, checklist=SPEC_CHECKLIST, present=present)
+    spec, _, _ = merge(current, answer)
     before = _write_fields("spec", spec, "spec_specialist", project)
+    if (factor := suggest_factor(project.sections["spec"])) and factor != project.sections["spec"].get("safety_factor"):
+        project.set("spec", "safety_factor", factor, by="code", why=factor["evidence"])
     if load := design_load(project.sections["spec"]):          # calculated by code, for the FEA later
         project.set("spec", "design_load", load, by="code", why=load["evidence"])
+    spec, _, _ = merge(project.sections["spec"], "{}")          # the spec as stored, with code's values
     report = _report("spec", spec, before, conversation, objections, project)
-    if "mounting" in to_confirm(project.sections["spec"]):
-        report += (f" The mounting '{spec.mounting.value}' is looked up, not known: ask the user to check it on "
-                   "their part and confirm it (it can't be approved before).")
+    if ask := to_confirm(project.sections["spec"]):             # not universal: the user decides (2026-12-14)
+        report += (" The user must confirm these before the spec can be approved; ask in the same message as "
+                   "any other question: " + "; ".join(f"{f}: {why}" for f, why in ask.items()) + ".")
     made_with = spec.made_with
     if made_with.status != "missing" and not data.find(made_with.value) and not ANY_METHOD.search(made_with.value):
         report += (f" '{made_with.value}' is not available in the lab (FlowFactory). Tell the user and offer "
@@ -146,86 +190,77 @@ def write_spec(conversation: list[dict], project: Project, level: str = DEFAULT)
     return report
 
 
-CONFIG_SPECIALIST = (
-    "You are the configuration specialist. You decide which KIND of drone fits, before any part is designed.\n"
-    "- Fill the mission facts from the conversation. status 'given' = the user said it or accepted a "
-    "suggestion (evidence = their exact words); 'estimated' only if it follows from what they said "
-    "(e.g. a GoPro weighs about 150 g); 'missing' otherwise. Never guess.\n"
-    "- Only when NO mission fact is missing: rank 2-3 configurations from the list, best first, each with "
-    "a one-line reason tied to the mission. Long flight time or range favours winged types; hovering "
-    "rules out pure fixed wing; a small take-off place rules out runway launches.\n"
-    "Start from the current configuration and apply the user's NEWEST message first."
+PURPOSE_SPECIALIST = (
+    "You are the purpose specialist. Before anything is designed, you record what the user wants to make, "
+    "what it is for, where it is used and what it attaches to. You don't design or choose anything.\n"
+    "- object = the WHOLE thing in a few words (e.g. 'wall shelf'), even when it has several parts: never "
+    "one part, never a list of parts.\n"
+    "- status 'given' = the user said it (evidence = their exact words); 'accepted' = they agreed to a "
+    "suggestion (evidence = their words of agreement); "
+    "'estimated' only if it clearly follows from what they said (evidence = how); 'missing' otherwise. "
+    "Never guess.\n"
+    "Start from the current purpose and apply the user's NEWEST message first."
 )
 
-OWN_DRONE_SPECIALIST = (
-    "You record the drone the user ALREADY HAS and the part they want to make for it. You don't design or "
-    "choose anything. Match their drone to exactly one type from the list (e.g. '5 inch quad' -> "
-    "'quadcopter'). status 'given' = the user said it (evidence = their exact words); 'missing' otherwise."
-)
-
-CONFIG_CHECKLIST = [
+PURPOSE_CHECKLIST = [
     "Every 'given' value really is what the user said; nothing the user said was ignored; nothing was guessed.",
-    "hover is 'yes' if the user wants filming, inspection or holding still in the air.",
-    "The options fit the mission: long flight time or range favours winged types (quadplane, tiltrotor, "
-    "tailsitter, fixed wing); hovering rules out fixed wing; a small take-off place rules out runway launches.",
-    "The first option is the best fit, and recommended_reason refers to the mission facts.",
-]
-OWN_DRONE_CHECKLIST = [
-    "drone_type matches what the user said about their drone (e.g. '5 inch quad' -> quadcopter).",
-    "part is the part the user wants to make, not the whole drone.",
-    "Every 'given' value really is what the user said; nothing was guessed.",
+    "object is the thing the user wants to make, in their words, not something it attaches to or holds. "
+    "For something with several parts it is the WHOLE thing in a few words (e.g. 'wall shelf'): never one "
+    "of its parts, never a list of its parts.",
+    "attaches_to is what the object mounts on, not what it holds (that belongs in purpose).",
+    "The form has only these four fields, on purpose. Screws, sizes, loads and materials belong to the "
+    "later spec: never ask for more fields or disagree because such a detail is not here.",
 ]
 
 
 def write_config(conversation: list[dict], project: Project) -> str:
-    """The configuration stage, audited. Path 1: mission + ranked options; path 2: the user's drone recorded."""
+    """The purpose stage, audited. One form for both ways in; the user approves it (one part: code does)."""
     if project.path is None:
-        return ("The way in is not known yet. Ask whether the user designs a whole drone or makes one part "
-                "for a drone they already have, then call choose_path.")
-    own = project.path == "part"
-    form = configuration.OwnDrone if own else configuration.Mission
+        return ("The way in is not known yet. Ask whether the user designs a whole object with several parts "
+                "or makes one part, then call choose_path.")
     user_text, task = _from_chat(conversation, "config", project)
-    task += f"\n\nConfigurations list (use these types only):\n{configuration.table()}"
 
     def validate(answer: str) -> list[str]:
-        result, errors = configuration.parse(answer, form)
-        return errors or (configuration.check_own_drone if own else configuration.check_mission)(result, user_text)
+        result, errors = configuration.parse(answer)
+        return errors or check_fields(result, user_text)
 
-    answer, objections = audited("config_specialist", task, project,
-                                 system=OWN_DRONE_SPECIALIST if own else CONFIG_SPECIALIST,
-                                 schema=configuration.OWN_DRONE_FORM if own else configuration.MISSION_FORM,
-                                 validate=validate, checklist=OWN_DRONE_CHECKLIST if own else CONFIG_CHECKLIST)
-    result = form.model_validate_json(answer)
+    answer, objections = audited("config_specialist", task, project, system=PURPOSE_SPECIALIST,
+                                 schema=configuration.FORM, validate=validate, checklist=PURPOSE_CHECKLIST)
+    result = configuration.Purpose.model_validate_json(answer)
     before = _write_fields("config", result, "config_specialist", project)
     report = _report("config", result, before, conversation, objections, project)
-    if own:
-        if not missing(result):             # path 2: recorded, not designed, so code approves (decided 2026-12-10)
-            project.approve("config", by="code")
-            report += " The user's drone is recorded. Continue with the part: call write_tree."
+    if missing(result):
         return report
-    if result.options:
-        project.set("config", "options", [o.model_dump() for o in result.options], by="config_specialist",
-                    why=result.recommended_reason)
-        chosen = project.sections["config"].get("chosen")          # keep the user's own pick if still offered
-        if chosen not in [o.type for o in result.options]:
-            project.set("config", "chosen", result.options[0].type, by="config_specialist",
-                        why=result.recommended_reason)
-        report += (f" Options: {', '.join(o.type for o in result.options)}; recommended {result.options[0].type}. "
-                   "Ask the user to compare them in the left panel, pick one, and approve.")
-    return report
+    if project.path == "part":          # one part: nothing to pick, so code approves (decided 2026-12-10)
+        project.approve("config", by="code")
+        _one_part_tree(project)
+        return report + " The purpose is recorded. Continue with the part's spec: call write_spec."
+    return report + " Ask the user to check the purpose in the left panel and approve it."
+
+
+def _one_part_tree(project: Project) -> None:
+    """One part needs no BOM tree (decided 2026-12-13). Code writes a single box, so the spec's hand-over
+    and the stage chain (config -> tree -> spec) stay the same for both ways in. No model call."""
+    name = configuration.name(project.sections["config"])
+    box = {"id": "part", "name": name, "count": 1, "level": 1, "parent": "", "make_buy": "make",
+           "material_class": "", "kind": ""}       # the material is decided in the spec
+    project.set("tree", "root", name, by="code", why="one part: the part is the whole object")
+    project.set("tree", "nodes", [box], by="code", why="one part: no tree needed")
+    project.set("tree", "picked", "part", by="code", why="the part the user came to make")
+    project.approve("tree", by="code")
 
 
 BOM_SPECIALIST = (
-    "You are the BOM specialist. From the APPROVED spec of one drone part, fill in the BOM form:\n"
+    "You are the BOM specialist. From the APPROVED spec of one part, fill in the BOM form:\n"
     "- estimate the size and material volume of ONE finished piece (not the size_limit, not all pieces "
     "together: code multiplies by quantity). A bracket with 3 mm walls is mostly air.\n"
     "- judge EACH method (3D printing, milling, laser cutting) on its own, with the best lab material "
     "FOR THAT METHOD (e.g. aluminium for milling), never the user's made_with material.\n"
     "- 'possible' is about the SHAPE only. If a method could make a redesigned version (e.g. a flat-plate "
-    "arm for laser cutting), mark it possible and say what changes. The user's material choice or a "
+    "bracket for laser cutting), mark it possible and say what changes. The user's material choice or a "
     "screw missing from the catalog is never a reason for 'not possible'.\n"
-    "- give strength and production time as low/medium/high (your judgement), and the mounting "
-    "hardware THIS method needs, only from the hardware catalog (closest size if the exact one is missing).\n"
+    "- give strength and production time as low/medium/high (your judgement), and the hardware THIS "
+    "method needs for the spec's interfaces, only from the hardware catalog (closest size if the exact one is missing).\n"
     "- made_with only affects 'recommended': respect it unless it can't work; then say why.\n"
     "- the spec's mass_limit is the most one piece may weigh: prefer methods and shapes that stay under it.\n"
     "Mass and machine fit are calculated by code afterwards: don't estimate them."
@@ -239,8 +274,8 @@ BOM_CHECKLIST = [
     "part_size_mm is the size of ONE piece, not simply the spec's size_limit.",
     "volume_cm3 is plausible for this part type and size (a mount or bracket is mostly empty space, "
     "not a solid block).",
-    "The hardware fits connects_to and holds (e.g. M3 for a 30.5 mm stack, an M5 thumb screw for a "
-    "GoPro), and heat-set inserts appear only for 3D printing.",
+    "The hardware fits the spec's interfaces (e.g. M4 screws for a 22 mm clamp, M5 T-nuts for a 2020 "
+    "profile), and heat-set inserts appear only for 3D printing.",
     "Strength and time ratings are consistent between methods (e.g. milled aluminium is stronger "
     "than printed plastic, but slower to make).",
 ]
@@ -296,79 +331,106 @@ if __name__ == "__main__":
             print(f"  [{e.action}] {e.detail[:150]}")
 
 
+def _from_tree(project: Project, picked: str) -> None:
+    """Code writes what the tree pick makes certain (2026-12-14, user): the part's name and count, as
+    'estimated, from the BOM tree'. Only while still missing: the user's own words always win."""
+    part = tree.neighbours(project.sections["tree"]["nodes"], picked)["part"]
+    spec, why = project.sections["spec"], f"from the BOM tree: {part['count']} x {part['name']}"
+    for field, value in (("part_type", part["name"]), ("quantity", part["count"])):
+        if spec.get(field, {}).get("status", "missing") == "missing":
+            project.set("spec", field, {"value": value, "status": "estimated", "evidence": why}, by="code", why=why)
+
+
 def _picked_part(project: Project, picked: str) -> str:
     """The picked box and what surrounds it, as the spec specialist reads it."""
     t = project.sections["tree"]
     around = tree.neighbours(t["nodes"], picked)
     part, parent = around["part"], around["parent"]
     names = lambda boxes: ", ".join(f"{b['count']} x {b['name']}" for b in boxes) or "nothing"
-    return (f"Part picked from the BOM tree: {part['count']} x {part['name']} (make, {part['material_class']}).\n"
+    return (f"Part picked from the BOM tree: {part['count']} x {part['name']} "
+            f"(make, {part['material_class'] or 'material not chosen yet'}).\n"
             f"It sits on: {parent['name'] if parent else t['root']}. Next to it: {names(around['siblings'])}.\n"
-            f"Its own pieces: {names(around['children'])}.")
+            f"Its own pieces: {names(around['children'])}."
+            # 2026-12-14: each of 2 shelf brackets got the full 4 kg, so FEM would size every bracket for twice
+            # the real load. Shared or not is a judgement per part, so the specialist decides and Gemma checks.
+            + (f"\nThere are {part['count']} of this part. If they share ONE load (e.g. 2 brackets under one "
+               f"board, 4 table legs), carried_mass = the total divided by {part['count']}, status 'estimated', "
+               f"evidence 'total ... g shared by {part['count']}'. If each carries its own item, its full mass."
+               if part["count"] > 1 else ""))
 
 
 TREE_SPECIALIST = (
-    "You are the BOM tree specialist. You break a drone configuration down into boxes: level 1 = the "
-    "drone's components, level 2 = the pieces of a level-1 component (e.g. inserts and screws of an arm).\n"
-    "- Each box: name + count in the whole drone, 'make' (built in the lab: frame plates, arms, mounts, "
-    "brackets, fuselage, wing ribs) or 'buy' (electronics, propellers, batteries, screws, carbon tubes).\n"
+    "You are the BOM tree specialist. You break the user's object down into boxes. The object itself is "
+    "level 0 and is NOT a box. Level 1 = its "
+    "components, level 2 = the pieces of a level-1 component (e.g. the inserts and screws of a bracket).\n"
+    "- Each box: name + count in the whole object, 'make' (built in the lab: plates, brackets, housings, "
+    "mounts, arms, frames) or 'buy' (electronics, motors, bearings, batteries, screws, tubes).\n"
     "- 'make' boxes get a material CLASS only; 'buy' boxes a kind from the bought-parts list and their "
-    "size class in the name (e.g. '2207 motor'). No brands, no prices.\n"
-    "- Counts must match the configuration: a quadcopter has 4 motors, 4 propellers, 4 arms.\n"
+    "size class in the name (e.g. '608 bearing', 'M4 x 12 screw'). No brands, no prices.\n"
+    "- Counts must fit the object as the purpose describes it (e.g. a four-legged table has 4 legs).\n"
+    "- Boards and stock carry their size in the name: 'wood board 600 x 200 x 18 mm'. Screws and other "
+    "fasteners carry size and type ('wood screw 4 x 40') and their TOTAL count: every joint gets its "
+    "fasteners (e.g. 2 brackets with 2 wall screws and 2 board screws each = 4 + 4 screws).\n"
+    "- Wood boards, plywood and MDF are ALWAYS 'buy' (kind 'wood board', bought cut to size, size in the "
+    "name): the lab can't make wood.\n"
+    "- Keep every choice the user made: parts they named, how they are made ('3D printed' = plastic, "
+    "make), materials, counts and sizes. If they ask a question about the tree, answer it in 'reason'.\n"
     "- If the newest message asks to change the tree (add, remove, change a box), change only that and "
     "keep the rest exactly as it is."
 )
 
 TREE_CHECKLIST = [
-    "The tree fits the configuration: every typical component is there, and counts match it "
-    "(e.g. 4 motors on a quadcopter, a wing on a quadplane).",
-    "make/buy is realistic for a hobby lab: electronics, propellers and batteries are bought; frame, "
-    "arms, mounts and brackets can be made.",
-    "Each 'make' box's material class suits the part (e.g. plastic for a camera mount, aluminium or "
-    "composite for a load-bearing arm).",
+    "The tree fits the object and its purpose: every component it needs is there, and counts make sense.",
+    "make/buy is realistic for a hobby lab: electronics, motors, bearings and batteries are bought; "
+    "plates, brackets, housings and mounts can be made.",
+    "Each 'make' box's material class suits the part (e.g. plastic for a light holder, aluminium or "
+    "steel for a part carrying a heavy load).",
+    "Every joint has its fasteners, with total counts that add up; boards and stock have length x width "
+    "x thickness in their name.",
     "If the user asked for a change, it was made and nothing else changed.",
+    "Every part, material and making method the user named is in the tree as they said it. The user's "
+    "choice stands even if you would choose differently: a strength worry is NOT a reason to disagree "
+    "(the analysis checks strength later); mention it in one line instead.",
+    "'buy' boxes have NO material class, by design: never disagree because a bought part has none.",
 ]
 
 
 def write_tree(conversation: list[dict], project: Project) -> str:
     """Build or change the BOM tree from the approved configuration, audited. Report for the orchestrator."""
+    if project.path == "part":
+        return "One part has no BOM tree. Continue with its spec: call write_spec."
     if project.status["config"] != "approved":
-        return "The configuration is not approved yet. Ask the user to pick and approve it in the left panel first."
-    config, own = project.sections["config"], project.path == "part"
-    drone_type = config.get("chosen") or config["drone_type"]["value"]
-    root = drone_type if not own else f"{config['drone_size']['value']} {drone_type}".strip()
+        return "The purpose is not approved yet. Ask the user to check and approve it in the left panel first."
+    config = project.sections["config"]
+    root = configuration.name(config)
     facts = {k: v.get("value") for k, v in config.items() if isinstance(v, dict)}
     current = project.sections["tree"].get("nodes", [])
-    task = (f"Configuration (level 0): {root}\nWhat is known: {json.dumps(facts)}\n"
-            f"Typical components of a {drone_type}: {'; '.join(data.configurations()[drone_type]['components'])}\n"
+    said = "\n".join(f"- {m['content']}" for m in conversation if m["role"] == "user")
+    task = (f"Object (level 0): {root}\nIts purpose: {json.dumps(facts)}\n"
             f"Bought-parts kinds: {tree.kinds()}\nMaterial classes for 'make': {', '.join(tree.MATERIAL_CLASSES)}\n\n"
             f"Current tree (empty = first time):\n{json.dumps(current, indent=1)}\n\n"
-            f"The user's NEWEST message: {conversation[-1]['content']}\n\n"
-            + (f"The user makes ONE part for their own drone: {facts.get('part')}. Give only that part as one "
-               "level-1 'make' box and its level-2 pieces (inserts, screws). Not the rest of the drone."
-               if own else "Build the whole drone's tree."))
+            # Real run 2026-12-14: only the 4-field purpose was sent, so "two 3D printed PETG brackets" was lost
+            # and steel brackets were invented. Every user message goes in now.
+            f"Everything the user said, oldest first:\n{said}\n\n"
+            f"The user's NEWEST message: {conversation[-1]['content']}\n\nBuild the whole object's tree.")
 
     def validate(answer: str) -> list[str]:
         result, errors = tree.parse(answer)
-        return errors or tree.check(result, project.path)
+        return errors or tree.check(result, root)
 
     answer, objections = audited("tree_specialist", task, project, system=TREE_SPECIALIST,
                                  schema=tree.FORM, validate=validate, checklist=TREE_CHECKLIST)
     result = tree.Tree.model_validate_json(answer)
-    project.set("tree", "root", root, by="code", why="from the approved configuration")
+    project.set("tree", "root", root, by="code", why="from the approved purpose")
     project.set("tree", "nodes", [n.model_dump() for n in result.nodes], by="tree_specialist", why=result.reason)
     makes = [n for n in result.nodes if n.make_buy == "make"]
-    report = f"BOM tree written (design version {project.version}): {len(result.nodes)} boxes, {len(makes)} to make."
+    report = (f"BOM tree written (design version {project.version}): {len(result.nodes)} boxes, {len(makes)} to make. "
+              f"The specialist's reason (use it to answer the user's questions): {result.reason}")
     picked = project.sections["tree"].get("picked")
-    if own:                       # path 2: the part is already known, so code picks it and approves the tree
-        part = next(n for n in result.nodes if n.level == 1)
-        project.set("tree", "picked", part.id, by="code", why="the part the user came to make")
-        project.approve("tree", by="code")
-        report += f" The part is {part.name}. Continue with its spec: call write_spec."
-    elif picked and picked not in [n.id for n in makes]:
+    if picked and picked not in [n.id for n in makes]:
         project.set("tree", "picked", None, by="code", why="the picked box is no longer a 'make' box in the tree")
         report += " The part the user had picked is gone: ask them to pick again."
-    if not own and project.status["tree"] != "approved":
+    if project.status["tree"] != "approved":
         report += (f" Parts to make: {', '.join(n.name for n in makes)}. Ask the user to look at the tree in the "
                    "left panel (they can ask for changes) and pick ONE part to design.")
     if objections:

@@ -17,7 +17,7 @@ def fake_urlopen(request, timeout):
     reply = replies.pop(0)
     if isinstance(reply, Exception):
         raise reply
-    return io.BytesIO(json.dumps({"message": reply}).encode())
+    return io.BytesIO(json.dumps(reply if "message" in reply else {"message": reply}).encode())
 
 
 urllib.request.urlopen = fake_urlopen
@@ -28,6 +28,7 @@ spec_json = json.dumps({name: {"status": "missing"} for name in Spec.model_field
 replies.append({"role": "assistant", "content": spec_json})
 answer = ask("spec_specialist", "fill the spec", p, schema=Spec.model_json_schema())
 assert sent[-1]["format"]["title"] == "Spec" and sent[-1]["think"] is False
+assert sent[-1]["options"]["num_predict"] == 1500          # its own cap: a full spec is ~600-730 tokens
 assert parse(answer)[0] is not None
 
 # 2. Tools: the model asks for a call; we get it back and it is logged.
@@ -57,4 +58,11 @@ try:
 except RuntimeError as error:
     assert "model not found" in str(error)
 
-print(f"ok: form, tool call, history, errors; {len(p.log)} log entries")
+# 5. An answer cut at the token limit is logged as 'cut', so a slow or looping model shows in the call log.
+replies.append({"message": {"role": "assistant", "content": '{"object": {"val'}, "done_reason": "length"})
+ask("bom_specialist", "compare", p)
+assert sent[-1]["options"]["num_predict"] == 4096 and p.log[-2].action == "cut"     # its own cap, no thinking
+
+from core.llm import AGENTS
+assert AGENTS["spec_specialist"]["max_tokens"] == 1500 and AGENTS["config_specialist"]["max_tokens"] == 800
+print(f"ok: form, tool call, history, errors, token cap; {len(p.log)} log entries")

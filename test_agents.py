@@ -67,7 +67,7 @@ full = {"part_type": {"value": "camera mount", "status": "given", "evidence": "c
         "connects_to": {"value": "5 inch quad frame", "status": "given", "evidence": "my 5 inch quad frame"},
         "holds": {"value": "GoPro Hero 11", "status": "given", "evidence": "my GoPro Hero 11"},
         "load_case": {"value": ["crash"], "status": "given", "evidence": "It must survive crashes"},
-        "mounting": {"value": "3-prong GoPro mount, M5", "status": "given", "evidence": "GoPro 3-prong mount"},
+        "interfaces": {"value": [{"name": "frame side", "touches": "5 inch quad frame", "kind": "screw holes", "role": "fixed", "count": 2, "diameter": 3.2, "spacing": 20, "screw": "M3"}, {"name": "camera side", "touches": "GoPro", "kind": "screw holes", "role": "load", "count": 1, "diameter": 5.2, "spacing": None, "screw": "M5"}], "status": "given", "evidence": "GoPro 3-prong mount"},
         "key_dimensions": {"value": [{"name": "prong gap", "value": 3.2, "unit": "mm", "tolerance": ""},
                                      {"name": "bolt hole", "value": 5.2, "unit": "mm", "tolerance": ""}],
                            "status": "estimated", "evidence": "GoPro mount standard"},
@@ -105,3 +105,24 @@ except RuntimeError as error:
 assert q.sections["spec"] == {} and q.version == 0
 
 print(f"ok: reject -> disagree -> agree, update = 1 new version, invalid spec refused. Report: {report}")
+
+# Real run 2026-12-14: an answer cut off at the length limit was sent back 4 times and repeated itself each time.
+# Now the retry starts fresh with a length rule and does not include the broken answer.
+from core import audit
+prompts, answers = [], ['{"part_type": {"evidence": "the the the the', '{"ok": 1}']
+audit.ask = lambda agent, prompt, project, **k: prompts.append(prompt) or answers.pop(0)
+check = lambda a: [] if a.endswith("}") else [": Invalid JSON: EOF while parsing a string at line 38"]
+assert audit._make("spec_specialist", "TASK", Project(id="cut"), "", [], None, check, "orchestrator") == '{"ok": 1}'
+assert audit.CUT_OFF in prompts[1] and "the the the" not in prompts[1]
+print("ok: a cut-off answer is retried fresh, without the repeating text")
+
+# Real run 2026-12-14: the app's "I picked the wood board ... to design." was used as the user's words for the screws.
+from core.agents import _from_chat
+said, _ = _from_chat([{"role": "user", "content": "a shelf for books"},
+                      {"role": "user", "content": "I picked the wood board 600 x 200 x 18 mm to design."}],
+                     "spec", Project(id="click"))
+assert "I picked" not in said and "a shelf for books" in said
+print("ok: messages the app writes for a click are not the user's words")
+_, task = _from_chat([{"role": "user", "content": "I picked the PETG bracket to design."}], "spec", Project(id="click2"))
+assert "I picked" not in task and "NEWEST message: (no new words: the user clicked" in task
+print("ok: click lines never reach a specialist as the user's words, not even as the newest message")

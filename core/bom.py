@@ -131,8 +131,10 @@ def compare(bom: Bom, spec: dict) -> list[dict]:
         row["machine"] = (next((n for n, ok in fit.items() if ok), None)
                           or ("size unknown" if None in fit.values() else "none fits"))
         # Milling: the lab's alloy (FlowFactory row); otherwise the material the specialist named.
-        row["part_g"] = (data.mass(bom.volume_cm3, lab["material"] if m.process == "milling" else m.material)
-                         or data.mass(bom.volume_cm3, lab["material"]))
+        named = lab["material"] if m.process == "milling" else m.material
+        row["part_g"] = data.mass(bom.volume_cm3, named) or data.mass(bom.volume_cm3, lab["material"])
+        # For CAD/FEA (2026-12-14): typical values, confirmed by the user when they approve the method.
+        row["values"] = data.properties(named, m.process) or data.properties(lab["material"], m.process)
         if m.process == "milling" and "EN AW-2007" in lab["material"]:
             stock = stock_profile(bom.part_size_mm)
             row["stock"] = (f"{stock[0]:g} x {stock[1]:g} mm profile, {stock[2]:g} mm long" if stock

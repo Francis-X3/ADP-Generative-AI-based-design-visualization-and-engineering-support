@@ -1,12 +1,12 @@
-material,density_g_cm3,source,as_of
-PLA,1.24,Density: typical filament datasheets,2026-12
-PETG,1.27,Density: typical filament datasheets,2026-12
-ASA,1.07,Density: typical filament datasheets,2026-12
-ABS,1.04,Density: typical filament datasheets,2026-12
-TPU,1.21,Density: typical filament datasheets,2026-12
-Nylon,1.14,Density: typical PA filament datasheets,2026-12
-Carbon Fiber,1.20,Density: typical PA-CF / PETG-CF datasheets,2026-12
-EN AW-2007,2.85,Density: EN AW-2007 material datasheets,2026-12
-Structural Steel,7.85,Density: standard value for S235,2026-12
-Stainless Steel,7.90,Density: standard value for 1.4301,2026-12
-Aluminium,2.70,Density: pure/sheet aluminium standard value,2026-12
+material,density_g_cm3,E_mpa,strength_mpa,across_layers,source,as_of
+PLA,1.24,2700,40,0.5,"typical printed-filament datasheet values, not verified; across_layers: rule of thumb",2026-12
+PETG,1.27,2000,35,0.5,"typical printed-filament datasheet values, not verified; across_layers: rule of thumb",2026-12
+ASA,1.07,2000,35,0.5,"typical printed-filament datasheet values, not verified; across_layers: rule of thumb",2026-12
+ABS,1.04,2000,33,0.5,"typical printed-filament datasheet values, not verified; across_layers: rule of thumb",2026-12
+TPU,1.21,30,25,0.5,"typical datasheet values, not verified; flexible: a stiffness check does not suit it",2026-12
+Nylon,1.14,1500,45,0.5,"typical PA filament datasheet values, not verified; across_layers: rule of thumb",2026-12
+Carbon Fiber,1.20,4000,50,0.4,"typical PA-CF / PETG-CF datasheet values, not verified; across_layers: rule of thumb",2026-12
+EN AW-2007,2.85,70000,220,,"typical EN AW-2007 T4 bar values (yield), not verified: check the stock certificate",2026-12
+Structural Steel,7.85,210000,235,,"S235: yield 235 MPa by name (EN 10025), E standard value",2026-12
+Stainless Steel,7.90,200000,210,,"1.4301: typical yield (EN 10088), not verified",2026-12
+Aluminium,2.70,70000,80,,"alloy unknown: low typical yield, not verified; ask which alloy",2026-12

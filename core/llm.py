@@ -21,15 +21,21 @@ OLLAMA_URL = "http://127.0.0.1:11500/api/chat"
 
 NUM_CTX = 16384        # tokens the model can see at once (prompt + answer + thinking)
 KEEP_ALIVE = "30m"     # keep models in GPU memory between calls
+# Most tokens one answer may write. Our forms need a few hundred; thinking needs more. Without a cap a model
+# that loops ran 9,000+ tokens (5+ min) in one call on 2026-12-14. A cut answer fails the form check and is retried.
+MAX_TOKENS = {"think": 6144, "plain": 2048}
 
 # One block per agent: which model and whether it thinks first. Change models here only.
 # think=None means the flag is not sent (model has no thinking mode, or we keep its default).
 AGENTS = {
     "orchestrator":    {"model": "qwen3:32b",   "think": False},  # fast chat with the user
-    "spec_specialist": {"model": "qwen3:32b",   "think": False},  # form filling; code + Gemma catch mistakes
-    "config_specialist": {"model": "qwen3:32b", "think": False},  # ranks 2-3 types from a list; Gemma audits
-    "tree_specialist": {"model": "qwen3:32b",   "think": True},   # breaks a drone down: needs reasoning
-    "bom_specialist":  {"model": "qwen3:32b",   "think": True},
+    "spec_specialist": {"model": "qwen3:32b",   "think": False,   # form filling; code + Gemma catch mistakes
+                        "max_tokens": 1500},     # a spec is 580-730 tokens (Engineer, 12 dims: ~1100); runaway ~50 s, not 70
+    "config_specialist": {"model": "qwen3:32b", "think": False,   # the 4-field purpose: 160-230 tokens seen
+                          "max_tokens": 800},
+    "tree_specialist": {"model": "qwen3:32b",   "think": False},  # thinking off 2026-12-14 (user): ~25 s faster
+    "bom_specialist":  {"model": "qwen3:32b",   "think": False,   # thinking off 2026-12-14: the slowest step
+                        "max_tokens": 4096},                       # 3 methods + hardware: ~1700 tokens seen
     "image_reader":    {"model": "qwen3-vl:8b", "think": None},   # turns photos/sketches into text
     "auditor":         {"model": "gemma3:12b",  "think": None},   # can also see images
 }
@@ -75,7 +81,8 @@ def chat(agent: str, prompt: str | None, project: Project, system: str = "", cal
     # Speed: a 16k-token window instead of Ollama's huge default (our prompts are a few thousand tokens),
     # and models stay loaded for 30 min so the next call doesn't wait for a reload.
     body = {"model": cfg["model"], "messages": messages, "stream": False,
-            "options": {"num_ctx": NUM_CTX}, "keep_alive": KEEP_ALIVE}
+            "options": {"num_ctx": NUM_CTX, "num_predict": cfg.get("max_tokens", MAX_TOKENS["think" if cfg["think"] else "plain"])},
+            "keep_alive": KEEP_ALIVE}
     if cfg["think"] is not None:
         body["think"] = cfg["think"]
     if schema:
@@ -99,6 +106,8 @@ def chat(agent: str, prompt: str | None, project: Project, system: str = "", cal
         raise RuntimeError(f"Ollama not reachable at {OLLAMA_URL} - is your own 'ollama serve' running?") from error
     # How long the call took and how much the model wrote (Ollama reports both), so slow steps are visible.
     took = f" [{reply.get('total_duration', 0) / 1e9:.1f} s, {reply.get('eval_count', 0)} tokens]"
+    if reply.get("done_reason") == "length":     # hit MAX_TOKENS: visible in the log, the form check rejects it
+        project.record(agent, caller, "cut", f"stopped at the {body['options']['num_predict']}-token limit{took}")
     for call in message.get("tool_calls") or []:
         f = call["function"]
         project.record(agent, f["name"], "tool_call", f"{f['name']}({json.dumps(f.get('arguments', {}))}){took}")
@@ -116,8 +125,9 @@ def ask(agent: str, prompt: str, project: Project, **options) -> str:
 # Runs on WS2 next to the app; audio never leaves the machine. Install once: pip install faster-whisper
 WHISPER_MODEL = "large-v3-turbo"
 WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "cuda")   # set WHISPER_DEVICE=cpu if the GPU is full
-# Words Whisper should expect, so drone terms are spelled right.
-VOCABULARY = "PLA, PETG, TPU, M2, M3, FPV, GoPro, LiPo, XT60, 2306 motor, standoff, landing gear, motor mount"
+# Words Whisper should expect, so lab and part terms are spelled right.
+VOCABULARY = ("PLA, PETG, TPU, ASA, M3, M4, M5, heat-set insert, standoff, bracket, clamp, handlebar, "
+              "aluminium profile, T-nut, bearing, GoPro, LiPo, motor mount")
 
 
 @lru_cache(maxsize=1)
