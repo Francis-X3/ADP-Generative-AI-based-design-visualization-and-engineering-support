@@ -47,15 +47,19 @@ clamp = {"blocks": [{"name": "ring", "kind": "cylinder", "size": [34, 20, 5], "a
 r = cad.design(ring, bom("3D printing", "PETG"), clamp)
 assert r["part"]["blocks"][0]["size"][2] == 22.2 and r["problems"] == [], r["problems"]
 
-# The stage: needs the approved method; until the composer exists it says so; no files = no approval.
+# The stage: needs the approved spec (2026-12-16: CAD before manufacturing); no files = no approval.
 p = Project(id="cad-test")
-p.sections.update(spec=spec, bom=bom("3D printing", "PETG"))
-assert "approved method first" in cad.write_cad(p)
-p.status.update(config="approved", tree="approved", spec="approved", bom="approved")
+p.sections.update(spec=spec, bom=bom("milling", "EN AW-2007"))      # an old session's method: ignored here
+assert "approved spec first" in cad.write_cad(p)
+p.status.update(config="approved", tree="approved", spec="approved")
 assert "No part was composed" in cad.write_cad(p)
 cad.ROOT = Path(tempfile.mkdtemp())
 report = cad.write_cad(p, part)
 model = p.sections["cad"]["model"]
+# Designed for any method: strictest rules, nominal holes, sized for printed PETG (no material named).
+assert model["process"] == "any method" and model["material"] == "PETG" and "weakest common choice" in model["material_why"]
+assert "any method can make it" in report and "How to make it" not in report and "approach" in model
+assert model["features"][0]["hole_d"] == 4.5                                # nominal: no 0.2 mm print oversize
 if not build:
     assert "CadQuery isn't installed" in report or "Model built" in report
     if "files" not in model:
@@ -93,3 +97,11 @@ assert any("at least 18.8 mm closer together" in m and "e.g. 220 mm" in m for m 
 print("ok: a spec no shape can meet is asked, not composed")
 assert cad.on_white('<?xml?><svg w="1"><g/></svg>') == '<?xml?><svg w="1"><rect width="100%" height="100%" fill="white"/><g/></svg>'
 print("ok: views get a white sheet")
+
+# 2026-12-16 (user: "use my method"): a named method sets the CAD's rules; none named: any method.
+printed = {**spec, "made_with": {"value": "3D Printing"}}
+rec, holes = cad.inputs(printed, {})
+assert rec["process"] == "3D printing" and rec["material"] == "PETG", rec
+assert cad.inputs({**spec, "made_with": {"value": "any method"}}, {})[0]["process"] == "any method"
+assert cad.inputs({**spec, "made_with": {"value": "aluminium"}}, {})[0]["process"] == "milling"
+print("ok: the method the user named sets the CAD's rules")

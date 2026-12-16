@@ -61,3 +61,38 @@ step = Part(blocks=[B("wall", [8, 20, 100], [0, 0, 0]), B("arm", [150, 20, 8], [
             places=[], load_path=["arm", "wall"], reason="x")
 assert "offset along y (0..20 vs 5..25 mm)" in tidy(step, 1.2)[0]
 print("ok: doubled bars and steps are sent back, a clean L passes")
+
+# Mass from the blocks (2026-12-16): box, half-box wedge, hollow cylinder.
+from core import blocks
+v = blocks.Part.model_validate({"blocks": [
+    {"name": "plate", "kind": "box", "size": [10, 10, 10], "at": [0, 0, 0]},
+    {"name": "rib", "kind": "wedge", "size": [10, 10, 10], "at": [10, 0, 0], "legs": "+x,+z"},
+    {"name": "ring", "kind": "cylinder", "size": [20, 10, 10], "at": [0, 0, 10], "axis": "z"}],
+    "places": [], "load_path": ["plate"], "reason": "x"})
+assert blocks.volume(v) == round((1000 + 500 + 3.14159 / 4 * (400 - 100) * 10) / 1000, 2)
+print("ok: the volume (for the mass) counts wedges as half and bores as empty")
+
+# Real run 2026-12-16 (as a pair): a pad on a face too small names the faces that DO fit; none fitting -> bigger.
+from core.blocks import Part, check
+pad = [{"name": "mount", "role": "fixed", "kind": "screw holes", "pad": [43.6, 43.6]}]
+one = lambda size, face: Part.model_validate({"doubts": [], "reason": "", "load_path": ["b"],
+    "blocks": [{"name": "b", "kind": "box", "size": size, "at": [0, 0, 0], "axis": "z", "legs": ""}],
+    "places": [{"interface": "mount", "block": "b", "face": face}]})
+said = " ".join(check(one([60, 43.6, 40], "+y"), pad))
+assert "its +z and -z faces fit" in said, said
+assert "faces fit" not in " ".join(check(one([30, 30, 30], "+y"), pad))
+assert not any("holes need" in e for e in check(one([60, 43.6, 40], "+z"), pad))
+print("ok: a too-small face names the faces that fit")
+
+# Real run 2026-12-16 'the turn failed: no' (as a pair): bad wedge legs are a form error, good ones pass.
+from pydantic import ValidationError
+wedge = lambda legs: {"name": "rib", "kind": "wedge", "size": [5, 5, 5], "at": [0, 0, 0], "axis": "z", "legs": legs}
+for legs in ("no", "none", "+x", "+x,-x"):
+    try:
+        Block.model_validate(wedge(legs))
+        raise AssertionError(legs)
+    except ValidationError as error:
+        assert "legs must name two different axes" in str(error)
+assert Block.model_validate(wedge("+x,-z")).legs == "+x,-z"
+assert Block.model_validate({**wedge("none"), "kind": "box"}).kind == "box"      # legs only matter on a wedge
+print("ok: bad wedge legs are a normal reject, not a crash")

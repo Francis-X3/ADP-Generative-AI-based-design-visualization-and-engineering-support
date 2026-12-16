@@ -1,0 +1,112 @@
+{
+ "part_type": {
+  "value": "integrated rotor arm",
+  "status": "accepted",
+  "evidence": "1. OKAY"
+ },
+ "quantity": {
+  "value": 6,
+  "status": "estimated",
+  "evidence": "from the BOM tree: 6 x rotor arm"
+ },
+ "connects_to": {
+  "value": "monocoque body",
+  "status": "accepted",
+  "evidence": "they are fixed"
+ },
+ "holds": {
+  "value": "2306 motor",
+  "status": "accepted",
+  "evidence": "motor mount load cases okay"
+ },
+ "load_case": {
+  "value": [
+   "vibration",
+   "crash"
+  ],
+  "status": "accepted",
+  "evidence": "yes accesptable"
+ },
+ "safety_factor": {
+  "value": 10.0,
+  "status": "accepted",
+  "evidence": "yes accesptable"
+ },
+ "interfaces": {
+  "value": [
+   {
+    "name": "monocoque body connection",
+    "touches": "monocoque body",
+    "kind": "screw holes",
+    "role": "fixed",
+    "count": 3,
+    "diameter": 2.8,
+    "spacing": null,
+    "screw": "M2.5"
+   },
+   {
+    "name": "motor mount connection",
+    "touches": "2306 motor",
+    "kind": "screw holes",
+    "role": "load",
+    "count": 4,
+    "diameter": 3.2,
+    "spacing": 16.0,
+    "screw": "M3"
+   }
+  ],
+  "status": "accepted",
+  "evidence": "they are fixed"
+ },
+ "made_with": {
+  "value": "PETG",
+  "status": "accepted",
+  "evidence": "3D Printing"
+ },
+ "carried_mass": {
+  "value": 20.0,
+  "status": "accepted",
+  "evidence": "1. its okay but it should be sturdy",
+  "unit": "g"
+ },
+ "mass_limit": {
+  "value": 15.0,
+  "status": "accepted",
+  "evidence": "1. its okay but it should be sturdy",
+  "unit": "g"
+ },
+ "size_limit": {
+  "value": [
+   420.0,
+   420.0,
+   80.0
+  ],
+  "status": "given",
+  "evidence": "Fits within 420 \u00d7 420 \u00d7 80 mm",
+  "unit": "mm"
+ },
+ "key_dimensions": {
+  "value": [
+   {
+    "name": "length",
+    "value": 180.0,
+    "unit": "mm",
+    "tolerance": ">&#177;0.5 mm"
+   },
+   {
+    "name": "width",
+    "value": 160.0,
+    "unit": "mm",
+    "tolerance": ">&#177;0.5 mm"
+   }
+  ],
+  "status": "accepted",
+  "evidence": "they are fixed"
+ },
+ "design_load": {
+  "value": 2.0,
+  "unit": "N",
+  "status": "estimated",
+  "evidence": "code: 20 g x 9.81 m/s2 x 10 (load factor, accepted)"
+ }
+}

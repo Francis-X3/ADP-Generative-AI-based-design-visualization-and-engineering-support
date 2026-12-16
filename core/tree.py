@@ -47,6 +47,28 @@ def kinds() -> str:
     return ", ".join(sorted(data.bought_kinds()))
 
 
+def repair(tree: Tree) -> tuple[Tree, list[str]]:
+    """Code fixes parent slips itself (logs 2026-12-16: about 30 rejections, the main cause of a 2.5 min tree):
+    a level-1 box under a level-1 box is level 2; a level-1 box with any other parent loses it; a level-2 box
+    under a level-2 box moves up to that box's level-1 parent (a motor under the motor mount under the arm)."""
+    nodes, notes = [n.model_copy() for n in tree.nodes], []
+    by_id = {n.id: n for n in nodes}
+    for n in nodes:
+        if n.level == 1 and n.parent:
+            if by_id.get(n.parent) and by_id[n.parent].level == 1:
+                n.level = 2
+                notes.append(f"{n.id}: under {n.parent}, so level 2")
+            else:
+                n.parent = ""
+                notes.append(f"{n.id}: level 1, parent cleared")
+    for n in nodes:
+        up = by_id.get(n.parent)
+        if n.level == 2 and up and up.level == 2 and by_id.get(up.parent) and by_id[up.parent].level == 1:
+            notes.append(f"{n.id}: parent {n.parent} is level 2, moved to {up.parent}")
+            n.parent = up.parent
+    return tree.model_copy(update={"nodes": nodes}), notes
+
+
 def check(tree: Tree, root: str = "") -> list[str]:
     """Hard rules, checked by code. Assemblies only: one part gets a single box written by code."""
     errors, ids = [], [n.id for n in tree.nodes]

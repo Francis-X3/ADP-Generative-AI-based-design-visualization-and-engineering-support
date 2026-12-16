@@ -66,3 +66,9 @@ assert "BOM tree: none" in design_status(q) and "Spec: not started" in design_st
 assert Project.model_validate({"id": "old", "path": "drone"}).path == "assembly"
 
 print("ok: way in needed, invented quotes refused by code, user approves an assembly, one part skips the tree")
+
+# Real run 2026-12-16: used_where = "under a drone" (a position). Judged by the auditor's checklist (reasoning,
+# not a word list that breaks on the next product): the item must be there.
+from core.agents import PURPOSE_CHECKLIST
+assert any("used_where is the environment" in item for item in PURPOSE_CHECKLIST)
+print("ok: the auditor checks that used_where is the environment")

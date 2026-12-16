@@ -60,7 +60,7 @@ except ValueError as error:
 
 # 3. A complete spec is approved; then the user changes one detail:
 #    only that field becomes a new version, and the spec needs re-approval.
-said = ("I need a camera mount for my GoPro Hero 11 on my 5 inch quad frame. It must survive crashes. "
+said = camera = ("I need a camera mount for my GoPro Hero 11 on my 5 inch quad frame. It must survive crashes. "
         "Print 2 in PETG, at most 40 x 40 x 30 mm. It weighs 154 g. Keep it under 30 g. "
         "It uses the GoPro 3-prong mount.")
 full = {"part_type": {"value": "camera mount", "status": "given", "evidence": "camera mount"},
@@ -109,12 +109,29 @@ print(f"ok: reject -> disagree -> agree, update = 1 new version, invalid spec re
 # Real run 2026-12-14: an answer cut off at the length limit was sent back 4 times and repeated itself each time.
 # Now the retry starts fresh with a length rule and does not include the broken answer.
 from core import audit
+real_ask = audit.ask                         # restored below for the later write_spec tests
 prompts, answers = [], ['{"part_type": {"evidence": "the the the the', '{"ok": 1}']
 audit.ask = lambda agent, prompt, project, **k: prompts.append(prompt) or answers.pop(0)
 check = lambda a: [] if a.endswith("}") else [": Invalid JSON: EOF while parsing a string at line 38"]
 assert audit._make("spec_specialist", "TASK", Project(id="cut"), "", [], None, check, "orchestrator") == '{"ok": 1}'
 assert audit.CUT_OFF in prompts[1] and "the the the" not in prompts[1]
 print("ok: a cut-off answer is retried fresh, without the repeating text")
+
+# Real run 2026-12-16: the same answer came back 4 times (~25 s a turn). 7. The same answer again stops at once,
+# with the real error logged; 8. a different answer keeps its retries.
+same = Project(id="same")
+answers, prompts = ['{"a": 1}'] * 4, []
+bad = lambda a: ["object: evidence is not what the user said"]
+try:
+    audit._make("config_specialist", "TASK", same, "", [], None, bad, "orchestrator")
+    raise AssertionError("an unchanged answer must stop the retries")
+except RuntimeError as error:
+    assert "an answer it had sent before" in str(error) and "not what the user said" in str(error)
+assert len(prompts) == 2 and any(e.action == "stopped" for e in same.log)          # 1 try + 1 retry, not 4
+answers, prompts = ['{"a": 1}', '{"a": 2}', '{"a": 3}', '{"ok": 1}'], []
+assert audit._make("config_specialist", "TASK", Project(id="diff"), "", [], None,
+                   lambda a: [] if "ok" in a else ["wrong"], "orchestrator") == '{"ok": 1}' and len(prompts) == 4
+print("ok: an unchanged retry stops at once, a changed one keeps trying")
 
 # Real run 2026-12-14: the app's "I picked the wood board ... to design." was used as the user's words for the screws.
 from core.agents import _from_chat
@@ -130,6 +147,59 @@ print("ok: click lines never reach a specialist as the user's words, not even as
 # Real run 2026-12-14: a changed approved spec must tell the orchestrator what the user approves next.
 from core.agents import _report
 r = Project(id="recheck")
-r.status.update(spec="needs_recheck", bom="needs_recheck")
-assert "approve it again, then bom" in _report("spec", Spec.model_construct(), 0, [], [], r)
+r.status.update(spec="needs_recheck", cad="needs_recheck")   # 2026-12-16: CAD comes next
+assert "approve it again, then cad" in _report("spec", Spec.model_construct(), 0, [], [], r)
 print("ok: a changed approved spec says what to approve again")
+
+# Real run 2026-12-16: the CAD asked for the screws; answering them undid the spec approval and nothing was built.
+# Answers to the CAD's own questions keep the approval; any other change still needs it again.
+audit.ask = real_ask
+replies.clear()                              # leftovers: the early stop above used fewer answers
+k = Project(id="cad-answers")
+k.status.update(config="approved", tree="approved")
+talk = [{"role": "user", "content": camera}]
+replies += [(QWEN, spec(**full)), (GEMMA, "AGREE")]
+write_spec(talk, k)
+k.approve("spec")
+k.sections["cad"] = {"model": {"missing": ["frame side: the screw size or hole diameter"]}}
+talk += [{"role": "assistant", "content": "What hole size for the frame screws?"}, {"role": "user", "content": "use 2.8 mm holes"}]
+three = dict(full["interfaces"], value=[dict(full["interfaces"]["value"][0], diameter=2.8), full["interfaces"]["value"][1]],
+             evidence="use 2.8 mm holes")
+replies += [(QWEN, spec(**{**full, "interfaces": three})), (GEMMA, "AGREE")]
+report = write_spec(talk, k)
+assert k.status["spec"] == "approved" and "Call write_cad now" in report, report
+assert any(e.action == "kept approved" for e in k.log)
+print("ok: answers to the CAD's questions keep the spec approved")
+
+# Real run 2026-12-16: "Made by 3D printing", yet Gemma wanted composite and aluminium. Code drops that objection.
+from core.audit import overrules_user
+said_print = "It is made by 3D printing."
+assert overrules_user("DISAGREE The rotor arm material class should be composite, not plastic.", said_print)
+assert not overrules_user("DISAGREE The tree is missing the monocoque body itself.", said_print)
+assert not overrules_user("DISAGREE PETG is too weak here.", "print it in PETG")
+assert not overrules_user("DISAGREE should be aluminium", "a mount for my GoPro")      # the user chose nothing
+print("ok: an objection that only overrules the user's method or material is dropped")
+
+# Real runs 2026-12-16 (checks 3 and 5), as pairs: A/B/A/B swapping and an empty answer stop at once; answers
+# that keep changing still get every retry.
+from core import audit
+real_ask = audit.ask
+bad = lambda a: ["x: still wrong"]
+for name, given, calls in (("swap", ['{"a": 1}', '{"b": 2}', '{"a": 1}', '{"b": 2}'], 3),
+                           ("empty", ["", "{}"], 1)):
+    answers, asked = list(given), []
+    audit.ask = lambda *a, **k: asked.append(1) or answers.pop(0)
+    try:
+        audit._make("spec_specialist", "TASK", Project(id=name), "", [], None, bad, "orchestrator")
+        raise AssertionError("should stop")
+    except RuntimeError as error:
+        assert len(asked) == calls and ("sent before" in str(error) or "was empty" in str(error)), (name, asked, error)
+answers, asked = ['{"a": 1}', '{"a": 2}', '{"a": 3}', '{"a": 4}'], []
+audit.ask = lambda *a, **k: asked.append(1) or answers.pop(0)
+try:
+    audit._make("spec_specialist", "TASK", Project(id="changing"), "", [], None, bad, "orchestrator")
+except RuntimeError:
+    pass
+assert len(asked) == 4                                       # 1 + 3 retries: a changing answer may still get there
+audit.ask = real_ask
+print("ok: repeated, swapping or empty answers stop at once; changing answers keep their retries")

@@ -87,6 +87,54 @@ def method_rules() -> dict[str, dict]:
             for r in _read("method_rules.csv")}
 
 
+ANY = "any method"
+DEFAULT_MATERIAL = {"3D printing": "PETG", "milling": "Aluminium", "laser cutting": "Structural Steel"}
+METAL_WORDS = {"Aluminium": ("aluminium", "aluminum", "alu", "metal"), "Structural Steel": ("steel",)}     # CAD before the method is chosen (2026-12-16, user: spec -> CAD -> manufacturing)
+
+
+def rules(process: str) -> dict:
+    """The method's rules, or for ANY the design rules every method can make: the strictest wall, hole edge
+    distance and safety margin; holes nominal and corners sharp (the chosen method adds its own later)."""
+    if process != ANY:
+        return method_rules()[process]
+    every = method_rules().values()
+    return {"process": ANY, "min_wall_mm": max(r["min_wall_mm"] for r in every), "hole_extra_mm": 0.0,
+            "edge_factor": max(r["edge_factor"] for r in every), "min_inside_radius_mm": 0.0,
+            "margin": max(r["margin"] for r in every),
+            "source": "strictest of all methods (data/method_rules.csv), so any method can make it"}
+
+
+@lru_cache(maxsize=1)
+def choice_words() -> re.Pattern:
+    """Words that name a method or material, from the lab's own files (methods, FlowFactory and reference
+    materials, the tree's material classes): the auditor may not overrule the user's pick (2026-12-16)."""
+    from core.tree import MATERIAL_CLASSES
+    words = {w for p, ws in PROCESS_WORDS.items() for w in (*ws, p.split()[0])} | set(MATERIAL_CLASSES)
+    for r in [*materials(), *reference()]:
+        words |= {w.lower() for w in re.findall(r"[A-Za-z]{3,}", r["material"].split(" (")[0])}
+    words -= {"and", "the", "for", "with", "standard", "alloy"}
+    return re.compile(r"\b(" + "|".join(sorted(map(re.escape, words), key=len, reverse=True)) + r")\w*", re.I)
+
+
+def design_material(made_with: str) -> tuple[str, str, str, bool]:
+    """(material, its method, why, named) for the CAD before the manufacturing page. named: the user chose this
+    method or material, so the CAD uses that method's rules (user 2026-12-16: "use my method"). Otherwise PETG as
+    printed, the weakest common choice, and the CAD keeps to rules every method can make."""
+    text = made_with or ""
+    methods = [p for p, words in PROCESS_WORDS.items() if p != "powder coating" and any(w in text.lower() for w in words)]
+    ref = material_data(text) or next((material_data(m) for m, words in METAL_WORDS.items()
+                                       if any(_words(text, w) for w in words)), None)
+    if ref and ref["strength_mpa"] is not None:
+        rows = find(text)
+        process = rows[0]["process"] if rows else methods[0] if methods else \
+            ("3D printing" if ref["across_layers"] else "milling")
+        return ref["material"], process, f"the material from your words ({text})", True
+    if len(methods) == 1:
+        material = DEFAULT_MATERIAL[methods[0]]
+        return material, methods[0], f"{methods[0]} from your words ({text}); no material named, so {material}", True
+    return "PETG", "3D printing", "no method or material named yet: sized for printed PETG, the weakest common choice", False
+
+
 @lru_cache(maxsize=1)
 def hardware() -> dict[str, dict]:
     """Screws, nuts, inserts, standoffs the BOM may use, by id (e.g. 'screw_m3x8')."""

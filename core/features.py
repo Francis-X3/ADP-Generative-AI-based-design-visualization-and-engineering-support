@@ -36,7 +36,7 @@ def pattern(count: int, spacing: float | None) -> list[tuple[float, float]]:
 
 def feature(interface: dict, process: str) -> dict:
     """One interface as a feature for the chosen method. 'missing' lists what CAD still needs from the user."""
-    rules = data.method_rules()[process]
+    rules = data.rules(process)
     i, out = interface, {"name": interface["name"], "role": interface["role"], "kind": interface["kind"],
                          "missing": [], "evidence": []}
     extra = rules["hole_extra_mm"]

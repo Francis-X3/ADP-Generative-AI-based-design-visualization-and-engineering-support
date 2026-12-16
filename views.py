@@ -9,6 +9,7 @@ import numpy as np
 import streamlit as st
 
 from core import data, drawing
+from core.cad import allowed as cad_allowed
 from core.state import Event, Project
 from core.schemas import interface_text
 
@@ -66,6 +67,11 @@ def short(text: str, limit: int = 220) -> str:
     return text if len(text) <= limit else text[:limit] + " …"
 
 
+# 2026-12-16 (tester): 'safety factor x4' was the hard-landing LOAD factor; the x2 safety margin is added in the
+# CAD. The field keeps its saved name; the screen says what it is.
+LABELS = {"safety_factor": "load factor (worst load case)"}
+
+
 def show_field(field: str, v) -> dict:
     """One row of the Output table. Spec fields are {value, unit, status, evidence}."""
     if not isinstance(v, dict):
@@ -77,7 +83,7 @@ def show_field(field: str, v) -> dict:
                           else f"{x:g}" if isinstance(x, (int, float)) else str(x) for x in value)
         value = value.replace("; ", " x ") if all(isinstance(x, (int, float)) for x in v["value"]) else value
     shown = "-" if value is None else f"{value} {v.get('unit') or ''}".strip()
-    return {"field": field.replace("_", " "), "value": shown, "status": v.get("status", ""),
+    return {"field": LABELS.get(field, field.replace("_", " ")), "value": shown, "status": v.get("status", ""),
             "evidence": v.get("evidence", "")}
 
 
@@ -194,12 +200,63 @@ def show_stl(path) -> None:
     st.plotly_chart(fig, width="stretch")
 
 
+def show_steps(model: dict) -> None:
+    """How it's made, as simple pictures with Back / Next (core/preview.py draws them from the model)."""
+    from core import preview                       # Pillow comes with Streamlit
+    if not (shots := preview.frames(model)):
+        return
+    key = f"step_{model['process']}_{len(shots)}"   # a new model with other frames starts again at 1
+    at = min(st.session_state.get(key, 0), len(shots) - 1)
+    with st.expander("How it's made, step by step", expanded=True):
+        st.image(shots[at][0], width="stretch")
+        back, where, forward = st.columns([1, 2, 1])
+        if back.button("Back", key=f"{key}_back", disabled=at == 0, width="stretch"):
+            st.session_state[key] = at - 1
+            st.rerun()
+        where.caption(f"picture {at + 1} of {len(shots)}")
+        if forward.button("Next", key=f"{key}_next", disabled=at == len(shots) - 1, width="stretch"):
+            st.session_state[key] = at + 1
+            st.rerun()
+
+
+
+def show_concepts(cad: dict, busy: bool = False) -> tuple[int, str] | None:
+    """The concepts side by side (user 2026-12-16: pick by how it looks): drawing sheet, mass, size, weakest
+    place. Returns (index of the concept the user picked, their optional reason), or None."""
+    from core.drawing import sheet
+    picked, current = None, (cad.get("model") or {}).get("part")
+    masses = [c["mass_g"] for c in cad["concepts"] if c.get("mass_g")]
+    # Optional, a few seconds: the design decision in the user's words, kept with the model (2026-12-16).
+    why = st.text_input("Why this one? Optional: type it, then press Pick under the concept", key="concept_why",
+                        disabled=busy)
+    for i, (col, c) in enumerate(zip(st.columns(len(cad["concepts"])), cad["concepts"])):
+        with col:
+            st.markdown(f"**{c['name']}**")
+            if (c.get("part") or {}).get("blocks"):
+                st.image(sheet(c["part"], c["name"], width=420), width="stretch")
+            if c.get("mass_g"):
+                st.markdown(f"**about {c['mass_g']:g} g**" + (" · lightest" if len(masses) > 1 and
+                                                              c["mass_g"] == min(masses) else ""))
+            if "size_mm" in c:
+                worst = (c.get("strength") or [None])[0]
+                st.caption(f"{' x '.join(f'{x:g}' for x in c['size_mm'])} mm"
+                           + (f" · weakest place uses {worst['uses']:.0%} of the allowed stress" if worst else ""))
+            st.caption((c.get("part") or {}).get("reason", ""))
+            for problem in c.get("problems", []):
+                st.warning(problem)
+            if st.button("Picked" if c.get("part") == current else "Pick this one", key=f"concept_{i}",
+                         width="stretch", disabled=busy or c.get("part") == current):
+                picked = i
+    return (picked, why.strip()) if picked is not None else None
+
+
 def show_cad(model: dict) -> None:
     """The CAD model: views, size, how to make it, strength, problems, downloads. All numbers from code."""
-    if not model:
-        st.info("Not built yet. The assistant builds it once the method is approved; if a try failed, "
-                "the chat says why.")
-        return
+    if not (model.get("part") or {}).get("blocks"):     # real run 2026-12-16: only "Needed first" showed
+        st.info("No model yet. " + ("Pick one of the concepts above." if model.get("pick") else
+                                    "It waits for your answers in the chat." if model.get("missing") else
+                                    "The assistant builds it once the spec is approved; if a try failed, the chat "
+                                    "and the lines below say why."))
     for problem in model.get("missing", []):
         st.warning(f"Needed first: {problem}")
     for problem in model.get("problems", []):
@@ -209,21 +266,33 @@ def show_cad(model: dict) -> None:
     files = model.get("files", {})
     if "STL" in files and Path(files["STL"]).exists():
         show_stl(files["STL"])
+    if (model.get("part") or {}).get("blocks"):         # the drawing sheet: front, from the left, from above
+        from core.drawing import sheet
+        st.image(sheet(model["part"], model.get("name", "")), width="stretch")
     if views := [v for v in ("3D", "front", "top", "side") if v in files and Path(files[v]).exists()]:
-        for col, v in zip(st.columns(2) * 2, views):
-            col.image(Path(files[v]).read_text(encoding="utf-8"), caption=v)
+        with st.expander("Views from the built model (these show the holes)"):
+            for col, v in zip(st.columns(2) * 2, views):
+                col.image(Path(files[v]).read_text(encoding="utf-8"), caption=v)
     if "size_mm" not in model:
         return
-    st.markdown(f"**{' x '.join(f'{s:g}' for s in model['size_mm'])} mm** · "
-                f"{model['process']} in {model['material']}")
+    made = ("any method can make it" if model["process"] == "any method"
+            else f"{model['process']} in {model['material']}")
+    st.markdown(f"**{' x '.join(f'{s:g}' for s in model['size_mm'])} mm** · {made}"
+                + (f" · about {model['mass_g']:g} g (from the blocks, holes not subtracted)" if model.get("mass_g") else ""))
     how = model.get("approach", {})
-    st.markdown("**How to make it**  \n" + "  \n".join(f"{n}. {s}" for n, s in enumerate(how.get("steps", []), 1)))
-    st.caption("Why: " + "; ".join(how.get("why", [])))
+    if model.get("material_why"):         # the CAD stage: how to make it belongs to the manufacturing page
+        st.caption(f"Strength checked for {model['material']}: {model['material_why']}. The manufacturing page "
+                   "compares every method after you approve this model.")
+    elif how.get("steps"):
+        st.markdown("**How to make it**  \n" + "  \n".join(f"{n}. {s}" for n, s in enumerate(how["steps"], 1)))
+        st.caption("Why: " + "; ".join(how.get("why", [])))
+        show_steps(model)
     if facts := model.get("facts"):
         st.caption(" · ".join(f"{k}: {v}" for k, v in facts.items() if v))
     if rows := model.get("strength"):
-        st.markdown(f"**Strength** (load {model['load_n']:g} N incl. the load factor, material "
-                    f"{model['values']['strength_mpa']:g} MPa; hand formula, the FEA comes later)")
+        st.markdown(f"**Strength** (load {model['load_n']:g} N incl. the load factor from the spec; allowed stress "
+                    f"= material {model['values']['strength_mpa']:g} MPa / safety margin "
+                    f"{model['values']['strength_mpa'] / cad_allowed(model):g}; hand formula, the FEA comes later)")
         st.table([{"where": r["section"], "stress MPa": f"{r['stress_mpa']:g}", "uses": f"{r['uses']:.0%}",
                    "sag mm": f"{r['sag_mm']:g}", "holds": "yes" if r["ok"] else "NO"} for r in rows])
     with st.expander("The building blocks"):

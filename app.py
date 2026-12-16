@@ -21,12 +21,12 @@ from core import cad, configuration, drawing
 from core.state import Project
 import turns
 from turns import add_chat, load_chat, make_audio, save_chat
-from views import show_bom, show_cad, show_call_log, show_config, show_field, show_timeline, show_tree
+from views import show_bom, show_cad, show_call_log, show_concepts, show_config, show_field, show_timeline, show_tree
 
 st.set_page_config(page_title="PTW Design Assistant", layout="wide")
 ROOT = Path("sessions")
-# "bom" is v1's method comparison until the process specialist replaces it (step e).
-STAGES = {"config": "Purpose", "tree": "BOM tree", "spec": "Specification", "bom": "Methods (v1)", "cad": "CAD"}
+# 2026-12-16 (user): CAD before manufacturing. Section "bom" (saved sessions keep the name) is Manufacturing.
+STAGES = {"config": "Purpose", "tree": "BOM tree", "spec": "Specification", "cad": "CAD", "bom": "Manufacturing"}
 STATUS = {"draft": "draft", "approved": "approved", "needs_recheck": "needs re-check"}
 
 # User levels: how each level is asked lives in core/levels.py (one place for the agents' rules).
@@ -82,7 +82,10 @@ with st.sidebar:
         pick = st.selectbox("Saved sessions", ["-"] + list(labels), format_func=lambda k: labels.get(k, k))
         if pick != "-" and st.button("Open", width="stretch"):
             st.session_state.pid = pick
-    pid = st.session_state.setdefault("pid", uuid.uuid4().hex[:8])
+    # Real run 2026-12-16: a reload after a crash/restart lost the session (pid lived only in browser memory).
+    # The address keeps it (?s=2ba34fe5), so a reload reopens the same session.
+    pid = st.session_state.setdefault("pid", st.query_params.get("s") or uuid.uuid4().hex[:8])
+    st.query_params["s"] = pid
     st.caption(f"Current: {labels.get(pid, 'new session')}")
     st.subheader("Settings")
     tier = st.radio("Your level", TIERS, key="tier",
@@ -112,8 +115,16 @@ shown = {s: n for s, n in STAGES.items() if not (s == "tree" and project.path ==
 view = st.session_state.setdefault("view", "config")
 if view not in shown:
     view = st.session_state.view = "spec"
+def stage_label(s: str) -> str:
+    """Real run 2026-12-16: 'CAD · draft' read as if a model existed. Nothing made yet says so."""
+    cad_ = project.sections["cad"]
+    if not project.sections[s] or (s == "cad" and not (cad_.get("model") or {}).get("files") and not cad_.get("concepts")):
+        return "not built" if s == "cad" and project.sections[s] else "not started"
+    return STATUS[project.status[s]]
+
+
 for col, (s, name) in zip(st.columns(len(shown)), shown.items()):
-    if col.button(f"{name} · {STATUS[project.status[s]]}", key=f"stage_{s}", width="stretch",
+    if col.button(f"{name} · {stage_label(s)}", key=f"stage_{s}", width="stretch",
                   type="primary" if s == view else "secondary"):
         st.session_state.view = s
         st.rerun()
@@ -127,6 +138,9 @@ with left:
     tabs = dict(zip(names, st.tabs(names)))
     with tabs["Output"]:
         data = project.sections[view]
+        if view == "cad" and (data.get("model") or {}).get("missing"):
+            # Real run 2026-12-16: "Needed first: how many screws" stayed after the user answered: ask the spec now.
+            data = {**data, "model": {**data["model"], "missing": cad.inputs(project.sections["spec"], {})[0]["missing"]}}
         if not data:
             st.info("Nothing here yet. The specialist agents will fill this in from the chat.")
         else:
@@ -148,6 +162,19 @@ with left:
                         st.session_state.view = "spec"
                         st.rerun()
             elif view == "cad":
+                if data.get("concepts"):             # pick one by how it looks; the others stay to switch back
+                    with st.expander("Concepts: pick one by how it looks", expanded=bool(data["model"].get("pick"))):
+                        if (pick := show_concepts(data, busy)) is not None:
+                            concept, why = data["concepts"][pick[0]], pick[1]
+                            project.set("cad", "model", concept, by="user",
+                                        why=f"picked {concept['name']}" + (f": {why}" if why else ""))
+                            if why:                  # the design decision, for the traceability table later
+                                project.set("cad", "pick_reason", {"concept": concept["name"], "why": why},
+                                            by="user", why="the user's reason for this concept")
+                            project.save(ROOT)
+                            st.session_state.continue_with = f"I picked the {concept['name']} design" + (
+                                f" because: {why}" if why else ".")
+                            st.rerun()
                 show_cad(data.get("model", {}))
             elif view == "bom":
                 picked = show_bom(project)
@@ -174,19 +201,19 @@ with left:
                                                                    type="primary", width="stretch", disabled=busy):
                 try:
                     project.approve(view)
-                except ValueError as error:      # e.g. BOM before the spec it is built on
+                except ValueError as error:      # e.g. manufacturing before the CAD it is built on
                     st.error(str(error))
                 else:
                     project.save(ROOT)
                     if view == "config":             # the pipeline continues: the orchestrator builds the tree
                         st.session_state.continue_with = "I approved the purpose."
                         st.session_state.view = "tree"
-                    elif view == "spec":             # the pipeline continues: the orchestrator builds the BOM
+                    elif view == "spec":             # the pipeline continues: the orchestrator designs the part
                         st.session_state.continue_with = "I approved the specification."
-                        st.session_state.view = "bom"
-                    elif view == "bom":              # the pipeline continues: the orchestrator builds the CAD
-                        st.session_state.continue_with = "I approved the method."
                         st.session_state.view = "cad"
+                    elif view == "cad":              # the pipeline continues: manufacturing compares the methods
+                        st.session_state.continue_with = "I approved the CAD model."
+                        st.session_state.view = "bom"
                     else:
                         add_chat(pid, "user", f"Approved the {STAGES[view].lower()}.")
                     st.rerun()

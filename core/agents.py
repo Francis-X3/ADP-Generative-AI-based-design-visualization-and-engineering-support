@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from core import bom, configuration, data, tree
 from core.audit import audited
 from core.levels import DEFAULT, spec_rules
-from core.schemas import (PATCH_FORM, Spec, check, check_fields, design_load, merge, missing, parse, suggest_factor,
+from core.schemas import (PATCH_FORM, slips, Spec, reused_quotes, check, check_fields, design_load, merge, missing, parse, suggest_factor,
                           to_confirm)
 from core.state import DEPENDS_ON, Project
 
@@ -25,10 +25,22 @@ IMAGE_READER = (
     "Never invent numbers."
 )
 
+# Real run 2026-12-16: "evidence = their exact words" was read as "write who said it": 'user said: ...' 16
+# times. Small models follow an example better than a rule, so both form prompts show one.
+EVIDENCE_RULES = (
+    "- Evidence for 'given' is ONLY the user's words, copied character for character, typos included. No label, "
+    "no quote marks, no spelling fixes. Shorten with '...' if needed.\n"
+    "  User wrote: it doesmt attach to anything it is an independent part\n"
+    "  RIGHT evidence: it doesmt attach to anything\n"
+    "  WRONG evidence: user said: 'it does not attach to anything'\n"
+    "- A value nobody gave: value null, status 'missing'. Never write the word 'missing' or 'unknown' as the value.\n"
+)
+
 SPEC_SPECIALIST = (
     "You are the spec specialist. From the conversation, fill in the spec of ONE part.\n"
     "- status 'given': the user stated the value themselves. evidence = the user's exact words, copied "
     "letter for letter from their messages.\n"
+    f"{EVIDENCE_RULES}"
     "- status 'accepted': the assistant suggested the value and the user agreed. evidence = their words of "
     "acceptance (e.g. 'okay all of them sound fine'), never the assistant's suggestion.\n"
     "- A value you don't know is 'missing' with value null. Never write 0 for unknown.\n"
@@ -39,6 +51,11 @@ SPEC_SPECIALIST = (
     "still needed'.\n"
     "- Sizes in mm: convert yourself (20 cm = 200 mm). Masses: write the number as the user said it and set "
     "unit 'g' or 'kg'; code converts. A range like '300 to 400 g' is 'estimated' at its upper end.\n"
+    # 2026-12-16 (user: reasoning, not product word lists): a rotor arm got 20 g (the motor's weight) and 2 N.
+    "- Think about the FORCE first: what does the held item do to the part? It may only weigh (a phone, books), "
+    "or also push or pull (a motor's thrust, a spring, a person leaning, a clamp). carried_mass is the largest "
+    "of these, as grams (thrust in g, force in N x 102); write the working in the evidence. Choose a load "
+    "case for every way that force comes in.\n"
     "- carried_mass is the weight of the item in 'holds' (e.g. the phone, the books), NOT the part's own weight. "
     "mass_limit is the part's own maximum weight (e.g. 'keep it at 50 g' -> 50).\n"
     "- If the user leaves the method open ('any method', 'compare all', 'I don't mind'), made_with = "
@@ -75,6 +92,10 @@ SPEC_CHECKLIST = [
     "'accepted', not 'given'. Nothing the user said was left out or ignored.",
     "Every 'estimated' value is reasonable and its evidence explains how it was estimated.",
     "The changed fields reflect the user's NEWEST message: every value it gives or changes was changed.",
+    "carried_mass is the largest force the held item puts on the part (a weight, or a push like a motor's "
+    "thrust), and a load case covers every way it comes in.",
+    "No interface contradicts what the user said about how the part joins its neighbours (e.g. 'one piece "
+    "with X' while an interface screws it to X): if one does, the evidence must show the user chose it.",
     "carried_mass is what ONE piece carries: if several identical pieces share one load (2 brackets under "
     "one board), it is the total divided by their number; if each holds its own item, that item's mass.",
     "Nothing was guessed: anything the user did not say and that can't be worked out is 'missing'.",
@@ -148,6 +169,14 @@ def _report(section: str, form, before: int, conversation: list[dict], objection
     return report
 
 
+CAD_ASKS = {"interfaces", "size_limit"}      # the spec fields the CAD stage asks about before it can build
+
+
+def _cad_missing(project: Project) -> list[str]:
+    from core import cad                        # here: cad is a later stage that agents must not load at import
+    return cad.inputs(project.sections["spec"], {})[0]["missing"]
+
+
 def write_spec(conversation: list[dict], project: Project, level: str = DEFAULT) -> str:
     """Fill or update the spec from the chat, audited, then write each field into the design.
     The level changes how load cases and key dimensions are filled (core/levels.py).
@@ -162,22 +191,26 @@ def write_spec(conversation: list[dict], project: Project, level: str = DEFAULT)
                          for m in data.mounting_patterns())
     task += f"\n\nMounting patterns list:\n{patterns}"
 
-    current = dict(project.sections["spec"])
+    current, was = dict(project.sections["spec"]), project.status["spec"]
 
     def validate(answer: str) -> list[str]:
+        if cleared := slips(answer):
+            project.record("code", "spec_specialist", "repair", f"status 'missing' with a value: cleared {', '.join(cleared)}")
         spec, changed, errors = merge(current, answer)
         if errors:
             return errors
         # The whole spec gets every rule except the quote check; changed fields get the quote check too
         # (unchanged ones passed it when they were written).
-        return list(dict.fromkeys(check(spec) + check_fields([(n, getattr(spec, n)) for n in changed], user_text)))
+        return list(dict.fromkeys(check(spec, changed=set(changed))
+                                  + check_fields([(n, getattr(spec, n)) for n in changed], user_text)))
 
     def present(answer: str) -> str:
         spec, changed, _ = merge(current, answer)
         return f"Changed fields: {', '.join(changed) or 'none'}\nThe whole spec after the change:\n{spec.model_dump_json(indent=1)}"
 
     answer, objections = audited("spec_specialist", task, project, system=f"{SPEC_SPECIALIST}\n{spec_rules(level)}",
-                                 schema=PATCH_FORM, validate=validate, checklist=SPEC_CHECKLIST, present=present)
+                                 schema=PATCH_FORM, validate=validate, checklist=SPEC_CHECKLIST, present=present,
+                                 user_said=user_text)
     spec, _, _ = merge(current, answer)
     before = _write_fields("spec", spec, "spec_specialist", project)
     cases_changed = (current.get("load_case") or {}).get("value") != spec.load_case.value   # really, not repeated
@@ -187,7 +220,23 @@ def write_spec(conversation: list[dict], project: Project, level: str = DEFAULT)
     if load := design_load(project.sections["spec"]):          # calculated by code, for the FEA later
         project.set("spec", "design_load", load, by="code", why=load["evidence"])
     spec, _, _ = merge(project.sections["spec"], "{}")          # the spec as stored, with code's values
+    changed = {f for f, v in project.sections["spec"].items() if v != current.get(f)} - {"design_load", "safety_factor"}
+    asked = (project.sections["cad"].get("model") or {}).get("missing")
+    # Real run 2026-12-16: the CAD asked for the screws, the answers undid the spec approval, and "build cad
+    # model" then built nothing. Answers to the CAD's own questions are the user's confirmation: approval stays.
+    if was == "approved" and asked and changed and changed <= CAD_ASKS and \
+            not _cad_missing(project):
+        project.approve("spec", by="user")
+        project.record("code", "state", "kept approved", f"answers to the CAD's questions: {', '.join(sorted(changed))}")
     report = _report("spec", spec, before, conversation, objections, project)
+    if old := reused_quotes(spec, changed)[1]:           # from before the rule: the user settles them, never a retry loop
+        report += (" Ask the user to confirm these separately, one line each (one earlier answer was used for "
+                   "several): " + "; ".join(old) + ".")
+    # Fix B (real run 2026-12-16): older values that break a newer rule never block a write; the user settles them.
+    if older := [e for e in check(spec) if e not in check(spec, changed=changed) and "is also used for" not in e]:
+        report += " Earlier answers break a newer check; ask the user about them in plain words: " + "; ".join(older)
+    if project.status["spec"] == "approved" and asked and changed <= CAD_ASKS and changed:
+        report += " These were the answers to the CAD's questions: the spec stays approved. Call write_cad now."
     if ask := to_confirm(project.sections["spec"]):             # not universal: the user decides (2026-12-14)
         report += (" The user must confirm these before the spec can be approved; ask in the same message as "
                    "any other question: " + "; ".join(f"{f}: {why}" for f, why in ask.items()) + ".")
@@ -207,6 +256,9 @@ PURPOSE_SPECIALIST = (
     "suggestion (evidence = their words of agreement); "
     "'estimated' only if it clearly follows from what they said (evidence = how); 'missing' otherwise. "
     "Never guess.\n"
+    f"{EVIDENCE_RULES}"
+    "- attaches_to: if the user says it attaches to nothing or stands alone, value 'nothing', status 'given'.\n"
+    "- If the newest message adds no facts (e.g. 'try again'), keep every current value as it is.\n"
     "Start from the current purpose and apply the user's NEWEST message first."
 )
 
@@ -216,6 +268,9 @@ PURPOSE_CHECKLIST = [
     "For something with several parts it is the WHOLE thing in a few words (e.g. 'wall shelf'): never one "
     "of its parts, never a list of its parts.",
     "attaches_to is what the object mounts on, not what it holds (that belongs in purpose).",
+    # 2026-12-16: used_where = "under a drone" (a position), so "outdoors" was never asked.
+    "used_where is the environment it works in (indoors, outdoors, heat, wet, dust...), not where it sits on "
+    "another object; if the user never said the environment, it is 'missing'.",
     "The form has only these four fields, on purpose. Screws, sizes, loads and materials belong to the "
     "later spec: never ask for more fields or disagree because such a detail is not here.",
 ]
@@ -233,7 +288,8 @@ def write_config(conversation: list[dict], project: Project) -> str:
         return errors or check_fields(result, user_text)
 
     answer, objections = audited("config_specialist", task, project, system=PURPOSE_SPECIALIST,
-                                 schema=configuration.FORM, validate=validate, checklist=PURPOSE_CHECKLIST)
+                                 schema=configuration.FORM, validate=validate, checklist=PURPOSE_CHECKLIST,
+                                 user_said=user_text)
     result = configuration.Purpose.model_validate_json(answer)
     before = _write_fields("config", result, "config_specialist", project)
     report = _report("config", result, before, conversation, objections, project)
@@ -259,9 +315,9 @@ def _one_part_tree(project: Project) -> None:
 
 
 BOM_SPECIALIST = (
-    "You are the BOM specialist. From the APPROVED spec of one part, fill in the BOM form:\n"
-    "- estimate the size and material volume of ONE finished piece (not the size_limit, not all pieces "
-    "together: code multiplies by quantity). A bracket with 3 mm walls is mostly air.\n"
+    "You are the BOM specialist. From the APPROVED spec and CAD model of one part, fill in the BOM form:\n"
+    "- size and material volume of ONE finished piece: take the size from the model and add up its blocks' "
+    "volumes (not the size_limit, not all pieces together: code multiplies by quantity).\n"
     "- judge EACH method (3D printing, milling, laser cutting) on its own, with the best lab material "
     "FOR THAT METHOD (e.g. aluminium for milling), never the user's made_with material.\n"
     "- 'possible' is about the SHAPE only. If a method could make a redesigned version (e.g. a flat-plate "
@@ -290,12 +346,16 @@ BOM_CHECKLIST = [
 
 
 def write_bom(project: Project) -> str:
-    """Build the BOM from the approved spec, audited; code adds the comparison. Report for the orchestrator."""
-    if project.status["spec"] != "approved":
-        return "The spec is not approved yet. Ask the user to check and approve it in the left panel first."
-    spec = project.sections["spec"]
+    """Manufacturing: compare the methods for the approved CAD shape, audited; code adds the comparison.
+    2026-12-16 (user): after the CAD, so the methods are judged on the real shape, not a guessed one."""
+    if project.status["cad"] != "approved":
+        return "The CAD is not approved yet. Ask the user to check and approve the model in the left panel first."
+    spec, model = project.sections["spec"], project.sections["cad"].get("model") or {}
+    shape = {"size_mm": model.get("size_mm"), "blocks": (model.get("part") or {}).get("blocks"),
+             "reason": (model.get("part") or {}).get("reason")}
     catalog = "\n".join(f"{h['id']}: {h['name']}" for h in data.hardware().values())
-    task = (f"Approved spec:\n{json.dumps(spec, indent=1)}\n\nLab materials per method: {data.options()}\n\n"
+    task = (f"Approved spec:\n{json.dumps(spec, indent=1)}\n\nThe approved CAD model (measured by code; estimate "
+            f"the volume from these blocks):\n{json.dumps(shape, indent=1)}\n\nLab materials per method: {data.options()}\n\n"
             f"Hardware catalog (use these ids only):\n{catalog}\n\nFill in the BOM form.")
 
     def validate(answer: str) -> list[str]:
@@ -413,11 +473,19 @@ def write_tree(conversation: list[dict], project: Project) -> str:
 
     def validate(answer: str) -> list[str]:
         result, errors = parse(answer, tree.Tree)
-        return errors or tree.check(result, root)
+        if errors:
+            return errors
+        result, notes = tree.repair(result)
+        if notes:
+            project.record("code", "tree_specialist", "repair", "; ".join(notes))
+        repaired[answer] = result.model_dump_json()
+        return tree.check(result, root)
 
+    repaired: dict[str, str] = {}                # the AI's answer -> the same tree after code's repairs
     answer, objections = audited("tree_specialist", task, project, system=TREE_SPECIALIST,
-                                 schema=tree.FORM, validate=validate, checklist=TREE_CHECKLIST)
-    result = tree.Tree.model_validate_json(answer)
+                                 schema=tree.FORM, validate=validate, checklist=TREE_CHECKLIST,
+                                 user_said=said, present=lambda a: repaired.get(a, a))   # Gemma sees the repaired tree
+    result = tree.Tree.model_validate_json(repaired.get(answer, answer))
     project.set("tree", "root", root, by="code", why="from the approved purpose")
     project.set("tree", "nodes", [n.model_dump() for n in result.nodes], by="tree_specialist", why=result.reason)
     makes = [n for n in result.nodes if n.make_buy == "make"]

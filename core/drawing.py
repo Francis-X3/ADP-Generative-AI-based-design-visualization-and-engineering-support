@@ -86,3 +86,45 @@ def size_box(spec: dict) -> str | None:
     if dims:
         body.insert(-len(dims), _text(x, top - 18, "Key dimensions", font_weight="bold"))
     return _svg(int(x + w + 110), int(top + len(dims) * 18 + 10), body)
+
+
+def sheet(part: dict, title: str = "", width: int = 760) -> str:
+    """The part as a technical drawing (2026-12-16, user): front, from the left and from above, ISO first-angle
+    (the view from the left sits right of the front view, the view from above below it), one scale for all,
+    the outer sizes dimensioned. Drawn from the AI's building blocks, so it works without CadQuery.
+    shortcut: outlines only, no holes or hidden lines yet; the CadQuery views show the holes."""
+    from core import blocks                       # here: drawing.py is also used before any part exists
+    lo = [min(blocks.box(blocks.Block.model_validate(b))[0][a] for b in part["blocks"]) for a in range(3)]
+    hi = [max(blocks.box(blocks.Block.model_validate(b))[1][a] for b in part["blocks"]) for a in range(3)]
+    (x0, y0, z0), (x1, y1, z1) = lo, hi
+    sx, sy, sz = x1 - x0, y1 - y0, z1 - z0
+    m, gap, top = 60, 70, 46                      # margin for dimensions, space between views, title height
+    s = min((width - 2 * m - gap) / ((sx + sy) or 1), 420 / ((sz + sy) or 1))
+    fl, ft = m, top + 30                          # front view: left, top (px)
+    sl, tt = fl + sx * s + gap, ft + sz * s + gap  # side view left, top view top
+
+    views = {"front": ((0, 2), lambda h, v: (fl + (h - x0) * s, ft + (z1 - v) * s)),
+             "from the left": ((1, 2), lambda h, v: (sl + (y1 - h) * s, ft + (z1 - v) * s)),
+             "from above": ((0, 1), lambda h, v: (fl + (h - x0) * s, tt + (y1 - v) * s))}
+    body = [_text(m, 24, title or "part", font_weight="bold", font_size="15"),
+            _text(width - 16, 24, "first-angle projection · sizes in mm · not to scale", text_anchor="end",
+                  font_size="11")]
+    for name, ((h, v), to) in views.items():
+        for sh in blocks.outline(part, h, v):
+            if sh[0] == "poly":
+                pts = " ".join(f"{px:.1f},{py:.1f}" for px, py in (to(*p) for p in sh[1]))
+                body.append(f'<polygon points="{pts}" fill="{MAKE}" stroke="{INK}" stroke-width="1.4"/>')
+            else:
+                (px, py), r, ri = to(*sh[1]), sh[2] * s, sh[3] * s
+                body.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{r:.1f}" fill="{MAKE}" stroke="{INK}" stroke-width="1.4"/>')
+                if ri:
+                    body.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{ri:.1f}" fill="white" stroke="{INK}"/>')
+    # Outer sizes: width above the front view, height left of it, depth under the view from the left.
+    body += _dim(fl, ft - 14, fl + sx * s, ft - 14, f"{sx:g}")
+    body += _dim(fl - 16, ft, fl - 16, ft + sz * s, "")
+    body.append(_text(fl - 22, ft + sz * s / 2, f"{sz:g}", text_anchor="end"))
+    body += _dim(sl, ft + sz * s + 16, sl + sy * s, ft + sz * s + 16, f"{sy:g}")
+    body += [_text(fl, ft + sz * s + 16, "front", font_size="11", fill_opacity="0.7"),
+             _text(sl, ft - 8, "from the left", font_size="11"),
+             _text(fl, tt + sy * s + 18, "from above", font_size="11")]
+    return _svg(width, int(tt + sy * s + 34), body)

@@ -21,7 +21,7 @@ def solid(part: Part, feats: list[dict], process: str):
     if tools:
         body = body.cut(_fuse(tools))
     problems = []
-    radius = data.method_rules()[process]["min_inside_radius_mm"]
+    radius = data.rules(process)["min_inside_radius_mm"]
     if radius and len(part.blocks) > 1:
         body, problems = _round_inside(body, radius)
     return cq.Workplane("XY").add(body.clean()), problems

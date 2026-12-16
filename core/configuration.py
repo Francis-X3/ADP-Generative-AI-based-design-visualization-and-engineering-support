@@ -16,7 +16,8 @@ class Purpose(BaseModel):
 
     object: Text = Field(description="what the user wants to make, in their own words")
     purpose: Text = Field(description="what it must do or hold")
-    used_where: Text = Field(description="where it is used: indoors, outdoors, on a vehicle, near heat or water")
+    used_where: Text = Field(description="the environment it is used in: indoors, outdoors, rain, heat, dust, water "
+                                         "(not where it sits on the object: that is attaches_to)")
     attaches_to: Text = Field(description="what it mounts on or connects to, or 'nothing' if it stands alone")
 
 
@@ -29,3 +30,4 @@ def name(config: dict) -> str:
         if value := (config.get(key) or {}).get("value"):
             return value
     return config.get("chosen") or "the object"
+

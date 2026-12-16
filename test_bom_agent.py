@@ -49,13 +49,17 @@ p.status.update(config="approved", tree="approved")   # the stages before the sp
 for field, value in spec.items():
     p.set("spec", field, value, by="spec_specialist", why="test")
 
-# 1. No BOM before the spec is approved: the tool says so, no model is called.
-assert "not approved" in write_bom(p) and p.sections["bom"] == {}
-assert "compared once the user approves" in design_status(p)
-
-# 2. Approved spec: specialist + Gemma; code adds the comparison; the recommendation becomes the choice.
+# 1. 2026-12-16 (user): manufacturing comes after the CAD. Not before the model is approved; no model called.
 p.approve("spec")
-assert "Methods: not compared yet" in design_status(p)
+assert "CAD is not approved" in write_bom(p) and p.sections["bom"] == {}
+assert "Manufacturing: compared once the user approves the CAD" in design_status(p)
+
+# 2. Approved CAD: specialist + Gemma; code adds the comparison; the recommendation becomes the choice.
+model = {"size_mm": [38, 30, 25], "process": "any method", "part": {
+    "blocks": [{"name": "base", "kind": "box", "size": [38, 30, 3], "at": [0, 0, 0]}], "reason": "a plate"}}
+p.set("cad", "model", model, by="code", why="built")
+p.approve("cad")
+assert "Manufacturing: not compared yet" in design_status(p)
 replies += [(QWEN, json.dumps(bom)), (GEMMA, "AGREE")]
 report = write_bom(p)
 assert not replies and "Recommended: 3D printing" in report
@@ -71,10 +75,10 @@ replies += [(QWEN, json.dumps(bom)), (GEMMA, "AGREE")]
 write_bom(p)
 assert p.sections["bom"]["chosen_method"] == "milling" and p.status["bom"] == "approved"   # nothing changed
 
-# 4. The spec changes: the BOM needs re-checking and the orchestrator is told to rebuild it.
-p.set("spec", "quantity", given(4), by="spec_specialist", why="user wants 4")
+# 4. The model changes: manufacturing needs re-checking and the orchestrator is told to compare again.
+p.set("cad", "model", {**model, "size_mm": [40, 30, 25]}, by="code", why="rebuilt")
 assert p.status["bom"] == "needs_recheck"
-p.approve("spec")
-assert "spec changed after the comparison" in design_status(p)
+p.approve("cad")
+assert "model changed after the comparison" in design_status(p)
 
-print(f"ok: BOM waits for approval, is built + compared, keeps the user's method, rebuilds after a spec change.")
+print(f"ok: manufacturing waits for the CAD, compares the methods, keeps the user's method, compares again after a model change.")

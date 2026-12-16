@@ -5,6 +5,7 @@ Two layers, both before Gemma ever sees the spec:
   2. check(): rules a form can't express (ranges, evidence present, quotes really from the user).
 Every problem comes back as one plain sentence, which is sent to Qwen to fix.
 """
+import json
 import re
 from typing import Annotated, Literal
 
@@ -23,6 +24,7 @@ SIZE_MAX_MM = 1250      # largest work size in FlowFactory (laser sheet 1250 x 1
 TEXT_MAX, EVIDENCE_MAX = 200, 400   # characters; caps a runaway answer (see Text)
 # Not universal, so not refusals (2026-12-14): above these the user is asked to confirm (to_confirm).
 UNUSUAL = {"carried_mass": 5000, "mass_limit": 5000, "quantity": 1000}
+PLACEHOLDERS = {"missing", "unknown", "n/a", "na", "none", "not given", "not known", "-", ""}   # words meaning "no value"
 
 
 class Text(BaseModel):
@@ -35,6 +37,14 @@ class Text(BaseModel):
     status: Status = "missing"
     evidence: str = Field("", max_length=EVIDENCE_MAX, description="given: the user's exact words; accepted: the user's words of "
                                           "acceptance; estimated: how it was worked out")
+
+    @model_validator(mode="after")
+    def _placeholder(self):
+        """'missing' written AS the value means no value (real run 2026-12-16: value 'missing', status
+        'missing', rejected 3 times). Code clears the word; a real value with status 'missing' is still refused."""
+        if self.status == "missing" and isinstance(self.value, str) and self.value.strip().lower() in PLACEHOLDERS:
+            self.value = None
+        return self
 
 
 def _unknown(field: Text, known: str = "") -> Text:
@@ -150,9 +160,11 @@ class Spec(BaseModel):
                                     "A part may hold nothing (a cover, a foot): then 'nothing'.")
     load_case: Cases = Field(description="what it must survive, one or more cases from this menu only: "
                                          + ", ".join(data.load_cases()))
-    safety_factor: Factor = Field(description="how many times the carried weight the part must hold. Code suggests "
-                                              "it from the load case (a rule of thumb); only fill it if the user "
-                                              "states or confirms a factor, else leave it as it is")
+    # The saved name stays 'safety_factor'; it is the LOAD factor (2026-12-16, tester: users read 'safety').
+    safety_factor: Factor = Field(description="the LOAD factor: how many times the carried weight the worst load "
+                                              "case puts on the part (e.g. hard landing x4). Not a safety margin: "
+                                              "the CAD adds that on top. Code suggests it from the load case (a rule "
+                                              "of thumb); only fill it if the user states or confirms a factor")
     interfaces: Interfaces = Field(description="every place the part touches something: at least one 'fixed' "
                                                "(how it is held) and one 'load' (where the weight comes in). Hole "
                                                "patterns from the user or the mounting patterns list; 'estimated' "
@@ -193,11 +205,26 @@ def merge(current: dict, answer: str) -> tuple[Spec | None, list[str], list[str]
                and not (v.status == "missing" and current.get(n, {}).get("value") not in (None, "", []))]
     whole = {n: {"status": "missing"} for n in Spec.model_fields} | \
             {n: v for n, v in current.items() if n in Spec.model_fields} | \
-            {n: getattr(patch, n).model_dump() for n in changed}
+            {n: _cleared(getattr(patch, n).model_dump()) for n in changed}
     try:
         return Spec.model_validate(whole), changed, []
     except ValidationError as error:
         return None, changed, errors_of(error)
+
+
+def _cleared(field: dict) -> dict:
+    """'missing' with a value ('PETG', 1, 'missing'): code clears the value. Real runs 2026-12-16: told to fix
+    it, the model sent it back unchanged 3 runs in a row and each write failed. Status 'missing' is what it meant."""
+    return field | {"value": None} if field.get("status") == "missing" else field
+
+
+def slips(answer: str) -> list[str]:
+    """Fields the answer marks 'missing' but gives a value (merge() clears them): for the log."""
+    try:
+        return [n for n, v in json.loads(answer).items()
+                if isinstance(v, dict) and v.get("status") == "missing" and v.get("value") not in (None, "", [])]
+    except (ValueError, AttributeError):
+        return []
 
 
 def errors_of(error: ValidationError) -> list[str]:
@@ -214,12 +241,14 @@ def parse(text: str, form: type[BaseModel] = Spec) -> tuple[BaseModel | None, li
         return None, errors_of(error)
 
 
-QUOTE_PIECES = re.compile(r"\.\.\.|\u2026|(?<=[.!?;])\s+")     # where a quote may be cut into pieces
+# where a quote may be cut into pieces. Real run 2026-12-16: "they are fixed  motor mount…" (two spaces) quoted as
+# "they are fixed, motor mount…" was refused; a comma join is fine: every piece must still be their words.
+QUOTE_PIECES = re.compile(r"\.\.\.|\u2026|(?<=[.!?;,])\s+")
 
 
 def _norm(text: str) -> str:
     """Compare quotes ignoring case, spacing, surrounding quote marks and a copied 'user:' label."""
-    text = " ".join(text.lower().split()).strip("\"'")
+    text = " ".join(text.lower().split()).strip("\"'‘’“”")
     return text.removeprefix("user:").strip()
 
 
@@ -228,8 +257,15 @@ def _bare(piece: str) -> str:
     return _norm(piece).strip(" .,;:!?")
 
 
+# A label the model puts before the quote: "user said: '...'", "the user said '...'", "User: ...". Real run
+# 2026-12-16 (session 00a25300): the words were exact, the label wasn't, 16 rejects in 4 turns. Only the label
+# goes: the words after it are still checked one by one, so an invented quote still fails.
+LABEL = re.compile(r"^\s*(?:the\s+)?user(?:\s+(?:said|says|wrote|writes))?\s*(?::\s*|(?=[\"'‘“]))", re.I)
+
+
 def quotes(evidence: str, user_text: str) -> bool:
     """True if every piece of the evidence is the user's exact words (pieces: '...', whole sentences)."""
+    evidence = LABEL.sub("", evidence, count=1)
     said, pieces = _norm(user_text), [_bare(p) for p in QUOTE_PIECES.split(evidence) if _bare(p)]
     return bool(pieces) and all(p in said for p in pieces)
 
@@ -264,8 +300,9 @@ def check_fields(form: BaseModel, user_text: str = "") -> list[str]:
         # Quotes may be shortened with '...' or join sentences in any order (real run 2026-12-14), but every
         # piece must be the user's exact words: invented text is still refused.
         elif v.status in ("given", "accepted") and said and not quotes(v.evidence, user_text):
-            errors.append(f"{name}: evidence {v.evidence!r} is not what the user said. Copy their words exactly; "
-                          "you may join whole sentences or shorten with '...', but change no word. If the user "
+            errors.append(f"{name}: evidence {v.evidence!r} is not what the user said. Copy only their words, "
+                          "character for character, typos included (no label like 'user said', no spelling "
+                          "fixes); you may join whole sentences or shorten with '...'. If the user "
                           "accepted the assistant's suggestion, use status 'accepted' and quote their words of "
                           "acceptance")
         # A number the user only said 'okay' to is their acceptance, not their requirement (real run 2026-12-14:
@@ -276,9 +313,65 @@ def check_fields(form: BaseModel, user_text: str = "") -> list[str]:
     return errors
 
 
-def check(spec: Spec, user_text: str = "") -> list[str]:
-    """The spec's rules: the field rules above, plus ranges, the load-case menu and key dimensions by level."""
-    errors = check_fields(spec, user_text)
+def _grams(text: str) -> list[float]:
+    """Masses written in a text, in grams: '1.2 kg' -> 1200, '120 g' -> 120."""
+    return [float(n.replace(",", ".")) * (1000 if unit.lower() == "kg" else 1)
+            for n, unit in re.findall(r"(\d+(?:[.,]\d+)?)\s*(kg|g)\b", text, re.I)]
+
+
+ALL_WORDS = re.compile(r"\b(all|both|every\w*|each)\b", re.I)
+
+
+def _value_in(value, evidence: str) -> bool:
+    """Does the quote state this value? A number of it, or (for text) one of its longer words."""
+    said, text = _norm(evidence), str(value)
+    numbers = re.findall(r"\d+(?:\.\d+)?", text)
+    if numbers:
+        return any(re.search(rf"(?<![\d.]){re.escape(f'{float(n):g}')}(?![\d])", said) for n in numbers)
+    return any(w in said for w in re.findall(r"[a-z]{4,}", text.lower()))
+
+
+def reused_quotes(form: BaseModel, changed: set[str] | None = None) -> tuple[list[str], list[str]]:
+    """(errors, old) for one quote used as evidence for several fields. Fine when each field's own value is in
+    it ("a 500 g payload box": holds AND carried_mass, real run 2026-12-16). Not fine for an acceptance like
+    "yes accesptable" that states neither value. Only fields changed in this write are errors; old ones (from
+    before this rule) come back as 'old', to confirm with the user, never to block the write."""
+    by_quote: dict[str, list[tuple[str, Text]]] = {}
+    for name, v in form:
+        if isinstance(v, Text) and v.status in ("given", "accepted") and not ALL_WORDS.search(v.evidence or ""):
+            key = re.sub(r"^\s*\d+[.)]\s*", "", _norm(v.evidence or ""))
+            by_quote.setdefault(key, []).append((name, v))
+    errors, old = [], []
+    for key, fields in by_quote.items():
+        bad = [n for n, v in fields if not _value_in(v.value, v.evidence)]
+        if len(fields) < 2 or not key or not bad:
+            continue
+        names = " and ".join(n for n, _ in fields)
+        if mine := [n for n in bad if changed is None or n in changed]:
+            errors.append(f"{', '.join(mine)}: the evidence {fields[0][1].evidence!r} is also used for "
+                          f"{names} and doesn't state this value. Quote the user's words that state it; if they "
+                          "never said it, set status 'missing' AND value null, so it is asked")
+        else:
+            old.append(f"{names} both rest on {fields[0][1].evidence!r}")
+    return errors, old
+
+
+
+
+def check(spec: Spec, user_text: str = "", changed: set[str] | None = None) -> list[str]:
+    """The spec's rules: the field rules above, plus ranges, the load-case menu and key dimensions by level.
+    changed: the fields this write changed; rules added after a session started judge only those (real run
+    2026-12-16: old answers failed every new write and the session was stuck). None = judge every field."""
+    errors = check_fields(spec, user_text) + reused_quotes(spec, changed)[0]
+    new = lambda *names: changed is None or any(n in changed for n in names)   # rules added later: never on old values
+    v = spec.carried_mass
+    # Real run 2026-12-16: carried_mass 20 g with the reason "approx. 120 g per rotor arm": a value must be a
+    # number its own reason gives. One right answer, so code checks it.
+    if new("carried_mass") and v.value and (said_g := _grams(v.evidence)) and \
+            not any(abs(v.value - g) <= 0.01 * g for g in said_g):
+        errors.append(f"carried_mass: {v.value:g} g is not a number its evidence gives "
+                      f"({', '.join(f'{g:g} g' for g in said_g)}). Write the working in the evidence so the result is "
+                      f"in it, e.g. 'drone 1200 g x 2 thrust / 6 arms = 400 g', or use the number it gives")
     if bad := [c for c in spec.load_case.value or [] if c not in data.load_cases()]:
         errors.append(f"load_case: {bad} not in the menu; use only: {', '.join(data.load_cases())}")
     # How many key dimensions per level is guidance in the prompt (levels.py), not a refusal (2026-12-14).
@@ -321,7 +414,8 @@ def to_confirm(spec: dict) -> dict[str, str]:
         ask["interfaces"] = ("these are looked up or worked out, ask them to check them on their part: "
                              + "; ".join(map(interface_text, get("interfaces")["value"] or [])))
     if get("safety_factor").get("status") == "estimated":
-        ask["safety_factor"] = f"{get('safety_factor')['value']:g} x is a rule of thumb ({get('safety_factor')['evidence']})"
+        ask["safety_factor"] = (f"load factor {get('safety_factor')['value']:g} x is a rule of thumb "
+                                f"({get('safety_factor')['evidence']}); the CAD adds a safety margin on top")
     sides = [x for x in get("size_limit").get("value") or [] if isinstance(x, (int, float))]
     if sides and max(sides) > SIZE_MAX_MM and get("size_limit").get("status") != "given":   # as UNUSUAL below
         ask["size_limit"] = (f"{max(sides):g} mm is bigger than any machine in the lab ({SIZE_MAX_MM} mm): "
@@ -329,7 +423,22 @@ def to_confirm(spec: dict) -> dict[str, str]:
     for f, high in UNUSUAL.items():
         if isinstance(v := get(f).get("value"), (int, float)) and v > high and get(f).get("status") != "given":
             ask[f] = f"{v:g} is unusually large for a lab part: ask them whether it is right"
+    if clash := face_conflicts(spec):
+        ask["size_limit"] = "; ".join(clash)
     return ask
+
+
+def face_conflicts(spec: dict) -> list[str]:
+    """Holes that need a bigger face than the size limit allows, with any method (real run 2026-12-14: screws
+    200 mm apart need a 214.8 mm face, the limit was 200 mm; found only at CAD, after 47 minutes). Checked here,
+    while the spec is open. The method isn't chosen yet: only a clash with every method's rules counts."""
+    from core import cad, features              # here: both import this module
+    faces = (spec.get("interfaces") or {}).get("value") or []
+    if not (spec.get("size_limit") or {}).get("value") or not all(isinstance(i, dict) for i in faces):
+        return []                               # nothing to check, or an older spec with interfaces as text
+    rules = data.method_rules()
+    mildest = min(rules, key=lambda m: (rules[m]["edge_factor"], rules[m]["hole_extra_mm"]))   # smallest faces:
+    return cad.conflicts(spec, features.features(spec, mildest)[0])                         # it clashes = all do
 
 
 def suggest_factor(spec: dict, cases_changed: bool = False) -> dict | None:

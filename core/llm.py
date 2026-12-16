@@ -36,8 +36,10 @@ AGENTS = {
     "tree_specialist": {"model": "qwen3:32b",   "think": False},  # thinking off 2026-12-14 (user): ~25 s faster
     "bom_specialist":  {"model": "qwen3:32b",   "think": False,   # thinking off 2026-12-14: the slowest step
                         "max_tokens": 4096},                       # 3 methods + hardware: ~1700 tokens seen
-    "part_composer":   {"model": "qwen3:32b",   "think": False,   # building blocks: a part of 3-6 blocks
-                        "max_tokens": 1500},                       # is ~400-700 tokens (estimate, not measured)
+    # Thinking off again (real run 2026-12-16): it thought 208 s, hit the 6144-token cap and wrote nothing; x3
+    # concepts = 10+ min. Most of the old 17-of-22 failures were a spec no shape could meet (now asked in the
+    # spec stage) and slips code now repairs. It still plans in writing: 'doubts' and 'reason' come first.
+    "part_composer":   {"model": "qwen3:32b",   "think": False},
     "image_reader":    {"model": "qwen3-vl:8b", "think": None},   # turns photos/sketches into text
     "auditor":         {"model": "gemma3:12b",  "think": None},   # can also see images
 }
@@ -114,7 +116,8 @@ def chat(agent: str, prompt: str | None, project: Project, system: str = "", cal
         f = call["function"]
         project.record(agent, f["name"], "tool_call", f"{f['name']}({json.dumps(f.get('arguments', {}))}){took}")
     if message.get("content"):
-        project.record(agent, caller, "answer", took.strip() + " " + message["content"][:300])
+        # 4000, not 300 (2026-12-16): a cut answer could not be replayed to test a fix against the real failure.
+        project.record(agent, caller, "answer", took.strip() + " " + message["content"][:4000])
     return message
 
 

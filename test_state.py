@@ -6,20 +6,24 @@ from core.state import Project
 p = Project(id="demo")
 p.status.update(config="approved", tree="approved")   # the stages before the spec are done
 
-# Spec is built and approved, then the BOM.
+# Spec, then the CAD, then manufacturing (2026-12-16, user: CAD before the method).
 p.set("spec", "part_type", "motor mount", by="spec_specialist", why="user said 'mount for my motor'")
 p.approve("spec")
+p.set("cad", "model", {"size_mm": [30, 30, 5]}, by="code", why="built")
+p.approve("cad")
 p.set("bom", "screws", "4x M3x8", by="bom_specialist", why="motor has 4 M3 holes")
 p.approve("bom")
-assert p.status == {"config": "approved", "tree": "approved", "spec": "approved", "bom": "approved", "cad": "draft"}
+assert p.status == {"config": "approved", "tree": "approved", "spec": "approved", "cad": "approved", "bom": "approved"}
 
-# BOM can't be approved before the spec it is built on.
+# Manufacturing can't be approved before the CAD it is built on, the CAD not before the spec.
 q = Project(id="order")
+q.status.update(config="approved", tree="approved", spec="approved")
+q.set("bom", "screws", "x", by="bom_specialist", why="t")
 try:
     q.approve("bom")
-    raise AssertionError("bom approved before spec")
-except ValueError:
-    pass
+    raise AssertionError("bom approved before cad")
+except ValueError as e:
+    assert "cad" in str(e)
 
 # Nothing can be approved while a field is still 'missing', or while the section is empty.
 m = Project(id="missing")
@@ -34,13 +38,13 @@ assert m.missing("spec") == ["load_case"]
 
 # A specialist changes approved work: both need re-approval, history keeps the old value.
 p.set("spec", "part_type", "motor mount 2306", by="bom_specialist", why="chosen motor is a 2306")
-assert p.status == {"config": "approved", "tree": "approved", "spec": "needs_recheck", "bom": "needs_recheck", "cad": "draft"}
+assert p.status == {"config": "approved", "tree": "approved", "spec": "needs_recheck", "cad": "needs_recheck", "bom": "needs_recheck"}
 assert [c.new for c in p.timeline if c.field == "part_type"] == ["motor mount", "motor mount 2306"]
-assert p.version == 3
+assert p.version == 4
 
 # Same value again is not a change; empty reason and unknown section are refused.
 p.set("spec", "part_type", "motor mount 2306", by="x", why="same")
-assert p.version == 3
+assert p.version == 4
 for bad in [("spec", "a", 1, "x", " "), ("wings", "a", 1, "x", "why")]:
     try:
         p.set(*bad)
@@ -65,7 +69,7 @@ with tempfile.TemporaryDirectory() as tmp:
 # The chain (step c): a configuration change reaches the tree, the spec and the BOM, however far.
 p.set("config", "chosen", "hexacopter", by="user", why="picked in the configuration options")
 assert p.status == {"config": "needs_recheck", "tree": "needs_recheck", "spec": "needs_recheck",
-                    "bom": "needs_recheck", "cad": "draft"}
+                    "cad": "needs_recheck", "bom": "needs_recheck"}
 
 # Step (a), 2026-12-10: a change re-checks everything downstream, however far (target chain
 # config -> bom -> spec -> process -> ...), the session's way in is stored and logged, and a session

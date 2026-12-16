@@ -1,7 +1,7 @@
 """Self-check for core/schemas.py. Run: python test_schemas.py"""
 import json
 
-from core.schemas import check_fields, FORM, PATCH_FORM, Spec, check, design_load, missing, parse, suggest_factor, to_confirm
+from core.schemas import check_fields, FORM, PATCH_FORM, Spec, check, reused_quotes, design_load, missing, parse, suggest_factor, to_confirm
 
 user = "I need a mount for my GoPro, it weighs 120 g. Print it in PETG please."
 
@@ -180,3 +180,97 @@ assert "interfaces" in PATCH_FORM["properties"] and "mounting" not in PATCH_FORM
 # Real run 2026-12-14: a large size is asked, not refused (a cap fought the auditor over "4000").
 assert "bigger than any machine" in to_confirm({"size_limit": {"value": [240, 40, 4000], "status": "estimated"}})["size_limit"]
 print("ok: interfaces need a fixed side and a load side; looked-up numbers stay 'estimated'")
+
+# Real run 2026-12-16 (session 00a25300): the words were exact but wrapped in a label, 16 rejects in 4 turns.
+from core.configuration import Purpose
+from core.schemas import quotes
+said = ("lets try to build a monocoque for a drone the whole part should include a rotor design. "
+        "it doesmt attach to anything it is an independent part")
+for wrapped in ("user said: 'lets try to build a monocoque for a drone'",       # 1. the exact failing wrapper
+                "the user said 'lets try to build a monocoque for a drone'",     # 2. every variant seen
+                "user: 'lets try to build a monocoque for a drone'",
+                '"lets try to build a monocoque for a drone"',
+                "User Said: lets try to build a monocoque for a drone",
+                "user said: 'lets try ... for a drone'",                         # 4. a cut quote in a wrapper
+                "user said: 'lets try … for a drone'",
+                "it doesmt attach to anything"):                                 # the user's typo kept
+    assert quotes(wrapped, said), wrapped
+for invented in ("user said: 'I want to build a carbon frame'",                  # 3. no hole for invented quotes
+                 "it does not attach to anything",                               # a fixed typo isn't their words
+                 "user wants a drone"):
+    assert not quotes(invented, said), invented
+
+# 5. The word 'missing' as the value of a missing field means no value; 6. a real value can't be marked missing.
+field = lambda value, status="missing": {"value": value, "status": status, "evidence": "" if status == "missing" else "x"}
+for word in ("missing", "Unknown", "N/A"):
+    p = Purpose.model_validate({"object": field("drone", "estimated"), "purpose": field(word),
+                                "used_where": field(None), "attaches_to": field(word)})
+    assert p.attaches_to.value is None and check_fields(p) == []
+p = Purpose.model_validate({"object": field("6 rotor drone"), "purpose": field(None), "used_where": field(None),
+                            "attaches_to": field(None)})
+assert any("status is 'missing' but it has a value" in e for e in check_fields(p))
+print("ok: a label around the user's words passes, invented words don't, 'missing' as a value is cleared")
+
+# Real run 2026-12-14: screws 200 mm apart under a 200 mm size limit, found only at CAD 47 minutes later.
+# Now the spec can't be approved with it; the numbers are the mildest method's, so it clashes with every method.
+from core.schemas import face_conflicts
+clash = {"size_limit": {"value": [200, 40, 160], "status": "given"},
+         "interfaces": {"value": [{"name": "board side", "touches": "board", "kind": "screw holes", "role": "load",
+                                   "count": 2, "spacing": 200, "screw": "wood screw 4 x 16"}], "status": "given"}}
+assert "213.6" in to_confirm(clash)["size_limit"] and "closer together" in to_confirm(clash)["size_limit"]
+clash["interfaces"]["value"][0]["spacing"] = 120
+assert face_conflicts(clash) == [] and "size_limit" not in to_confirm(clash)
+print("ok: holes that can't fit the size limit are asked in the spec stage")
+
+# Real run 2026-12-16 (hexacopter, payload bracket): the tester's checks, each as a PAIR: a wrong input that must
+# fail and a right one that must pass (a check that blocks real answers is as bad as one that misses).
+ev = lambda v, e, status="estimated": {"value": v, "status": status, "evidence": e}
+fails = lambda spec, text: any(text in e for e in check(spec))
+# A number must be in its own reason; a reason that shows its working passes.
+assert fails(Spec.model_validate(dict(good, carried_mass=ev(20, "approx. 120 g per rotor arm, 60 g for motor"))),
+             "20 g is not a number its evidence gives (120 g, 60 g)")
+assert not fails(Spec.model_validate(dict(good, carried_mass=ev(400, "drone 1200 g x 2 thrust / 6 arms = 400 g"))), "carried_mass:")
+# One acceptance for two values fails; one sentence that states both values passes (the bracket's first message).
+reused = Spec.model_validate(dict(good, load_case=ev(["crash"], "yes accesptable", "accepted"),
+                                  safety_factor=ev(10, "yes accesptable", "accepted")))
+assert fails(reused, "the evidence 'yes accesptable' is also used for load_case and safety_factor")
+bracket = Spec.model_validate(dict(good, holds=ev("500 g payload box", "where a 500 g payload box is screwed on", "given"),
+                                   carried_mass=ev(500, "where a 500 g payload box is screwed on", "given")))
+assert not fails(bracket, "also used for")
+assert not fails(Spec.model_validate(dict(good, load_case=ev(["crash"], "yes all fine", "accepted"),
+                                          safety_factor=ev(10, "yes all fine", "accepted"))), "also used for")
+# Old values (from before a rule) never fail a write: they come back to confirm with the user.
+assert not any("also used for" in e for e in check(reused, changed={"interfaces"}))
+assert reused_quotes(reused, {"interfaces"})[1] == ["load_case and safety_factor both rest on 'yes accesptable'"]
+# Thrust as the load (a motor, a spring, a person) is the spec specialist's reasoning now, not a 'motor' word
+# rule (user 2026-12-16: word lists break on the next product). The prompt and Gemma's checklist carry it.
+from core.agents import SPEC_CHECKLIST, SPEC_SPECIALIST
+assert "Think about the FORCE first" in SPEC_SPECIALIST and any("largest force" in c for c in SPEC_CHECKLIST)
+# A comma join of the user's words passes; an invented piece fails.
+assert quotes("they are fixed, motor mount load cases okay", "2. they are fixed  motor mount load cases okay")
+assert not quotes("they are fixed, motor mount is aluminium", "2. they are fixed  motor mount load cases okay")
+print("ok: numbers match their reason, one answer per question, motors carry thrust, comma joins of quotes pass")
+
+# Replay of the stuck monocoque session (713bd4e6, 2026-12-16): its stored spec + the user's "25 mm is okay".
+# Before: every write failed on old answers. Now the write passes and the old answers come back to ask.
+stored = json.load(open("fixtures/monocoque_spec_2026-12-16.json", encoding="utf-8"))
+side = dict(stored["interfaces"]["value"][0], spacing=25)
+patch = {"interfaces": {**stored["interfaces"], "value": [side, *stored["interfaces"]["value"][1:]],
+                        "status": "accepted", "evidence": "25 mm is okay"}}
+spec, changed, errors = merge(stored, json.dumps(patch))
+assert errors == [] and changed == ["interfaces"], (changed, errors)
+assert check(spec, changed=set(changed)) == [] and check_fields([("interfaces", spec.interfaces)], "25 mm is okay") == []
+old = reused_quotes(spec, set(changed))[1]
+assert any("load_case and safety_factor" in o for o in old) and any("carried_mass and mass_limit" in o for o in old), old
+print("ok: the stuck monocoque session accepts '25 mm' and asks only about the old shared answers")
+
+# Real runs 2026-12-16 (as a pair): 'missing' with a value is cleared by code, not rejected; a real value stays.
+from core.schemas import merge, slips
+bad = json.dumps({"made_with": {"value": "PETG", "status": "missing", "evidence": ""},
+                  "quantity": {"value": 1, "status": "missing", "evidence": ""}})
+spec, changed, errors = merge({}, bad)
+assert not errors and spec.made_with.value is None and spec.quantity.value is None, errors
+assert not any("but it has a value" in e for e in check(spec)) and slips(bad) == ["made_with", "quantity"]
+ok = json.dumps({"quantity": {"value": 2, "status": "given", "evidence": "user said: 'two of them'"}})
+assert merge({}, ok)[0].quantity.value == 2 and slips(ok) == []
+print("ok: 'missing' with a value is cleared by code; a given value stays")

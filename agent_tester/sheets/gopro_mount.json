@@ -1,0 +1,20 @@
+{
+  "name": "GoPro mount",
+  "level": "Beginner",
+  "opening": "I need a single part: a mount that holds my GoPro on my bike handlebar.",
+  "facts": [
+    "It is one single part, not an assembly.",
+    "It clamps around my bike handlebar, which is 22 mm thick.",
+    "It holds a GoPro camera that weighs 150 g.",
+    "The camera is fixed to the mount with one 1/4 inch camera screw.",
+    "It is used outdoors on the bike, so it gets vibration and rain.",
+    "It should be 3D printed in PETG.",
+    "It must fit in 80 x 60 x 60 mm.",
+    "It may weigh at most 60 g.",
+    "I need 1 piece."
+  ],
+  "expect": {
+    "spec": {"quantity": 1, "carried_mass": 150, "size_limit": [80, 60, 60], "mass_limit": 60, "made_with": "PETG"},
+    "bom": {"chosen_method": "print"}
+  }
+}

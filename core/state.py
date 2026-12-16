@@ -22,7 +22,9 @@ EntryPath = Literal["assembly", "part"]
 # Target order (A): config -> tree (BOM tree) -> spec (the picked part) -> process -> cad -> fea
 # shortcut: "bom" is still v1's method comparison for the picked part; the process specialist
 # replaces it in step (e).
-DEPENDS_ON = {"config": [], "tree": ["config"], "spec": ["tree"], "bom": ["spec"], "cad": ["bom"]}
+# 2026-12-16 (user): CAD before manufacturing. "bom" keeps its name in saved sessions; the app calls it
+# Manufacturing: the methods are compared for the approved shape.
+DEPENDS_ON = {"config": [], "tree": ["config"], "spec": ["tree"], "cad": ["spec"], "bom": ["cad"]}
 
 
 # Functions told about every logged event, e.g. the app's one-line progress display. Set by the app only.

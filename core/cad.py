@@ -11,14 +11,20 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from core import approach, blocks, checks, data, features, measure, strength
+from core import approach, blocks, checks, data, features, measure, preview, strength
 from core.schemas import errors_of
 
 
 def inputs(spec: dict, bom: dict) -> tuple[dict, list[dict]]:
-    """What the CAD needs from the spec and the method, and what is still missing (questions)."""
-    process = bom.get("chosen_method")
+    """What the CAD needs from the spec and the method, and what is still missing (questions).
+    No method chosen yet (2026-12-16: CAD comes before manufacturing): 'any method', the design rules every
+    method can make, and the material the user named (else printed PETG); manufacturing checks the real one."""
+    process = bom.get("chosen_method") or data.ANY
     row = next((r for r in bom.get("comparison", []) if r["method"] == process), {})
+    if process == data.ANY:             # 2026-12-16 (user): the method the user named sets the CAD's rules
+        material, values_for, why, named = data.design_material(((spec.get("made_with") or {}).get("value")) or "")
+        process = values_for if named else data.ANY
+        row = {"material": material, "values": data.properties(material, values_for), "why": why}
     # Data, never a question: looked up again here, so a comparison made before the values existed still works.
     values = row.get("values") or data.properties(row.get("material", ""), process)
     load = (spec.get("design_load") or {}).get("value")
@@ -30,7 +36,7 @@ def inputs(spec: dict, bom: dict) -> tuple[dict, list[dict]]:
         missing.append("the design load (the carried mass and the load factor)")
     missing += conflicts(spec, made)
     return {"process": process, "material": row.get("material"), "values": values, "load_n": load,
-            "missing": missing}, made
+            "missing": missing, **({"material_why": row["why"]} if "why" in row else {})}, made
 
 
 def conflicts(spec: dict, made: list[dict]) -> list[str]:
@@ -59,7 +65,7 @@ def design(spec: dict, bom: dict, part: dict) -> dict:
         p = sized(blocks.Part.model_validate(part), made)
     except ValidationError as error:
         return record | {"problems": errors_of(error)}
-    process, least = record["process"], data.method_rules()[record["process"]]["min_wall_mm"]
+    process, least = record["process"], data.rules(record["process"])["min_wall_mm"]
     record |= {"part": p.model_dump(), "features": made}
     if errors := blocks.check(p, made, least):
         return record | {"problems": errors}
@@ -72,14 +78,15 @@ def design(spec: dict, bom: dict, part: dict) -> dict:
     rows = strength.check(measure.sections(p, made), record["load_n"], allowed(record), record["values"]["E_mpa"])
     problems += [f"{r['section']} uses {r['uses']:.0%} of the allowed stress (strength / safety margin "
                  f"{margin(record):g}): make it thicker or wider there" for r in rows if not r["ok"]]
+    volume = blocks.volume(p)              # mass: the aerospace number (2026-12-16), shown on every concept
     return record | {"size_mm": list(shape.size_mm), "approach": how, "facts": facts, "strength": rows,
-                     "problems": problems}
+                     "volume_cm3": volume, "mass_g": data.mass(volume, record["material"] or ""), "problems": problems}
 
 
 def margin(record: dict) -> float:
     """The safety margin on top of the load factor (user 2026-12-16: 2, as decided for stage 3). It covers what
     the hand formula and the unverified material values miss. Per method in data/method_rules.csv."""
-    return data.method_rules()[record["process"]]["margin"]
+    return data.rules(record["process"])["margin"]
 
 
 def allowed(record: dict) -> float:
@@ -97,8 +104,8 @@ def sized(part: blocks.Part, feats: list[dict]) -> blocks.Part:
 
 def blocking(cad: dict) -> list[str]:
     """Why the CAD can't be approved yet (app button and chat approval use the same list)."""
-    if not cad.get("files"):
-        return ["the model hasn't been built yet"]
+    if not cad.get("files"):                    # "pick": concepts are built, the user picks one (2026-12-16)
+        return [cad["pick"]] if cad.get("pick") else ["the model hasn't been built yet"]
     return cad.get("missing", []) + cad.get("problems", [])
 
 
@@ -154,31 +161,49 @@ ROOT = Path("sessions")     # the app's session folders; each build gets its own
 def write_cad(project, part: dict | None = None) -> str:
     """The orchestrator's tool. part: the composer's blocks (the composer agent is the next piece).
     Code all the way after that: check, measure, build, save; the report goes back to the AI."""
-    if project.status["bom"] != "approved":
-        return "CAD needs the approved method first. Ask the user to approve the method."
-    record, _ = inputs(project.sections["spec"], project.sections["bom"])
+    if project.status["spec"] != "approved":
+        return "CAD needs the approved spec first. Ask the user to approve the spec."
+    record, _ = inputs(project.sections["spec"], {})     # the CAD stage designs for any method (2026-12-16)
     if record["missing"]:
         project.set("cad", "model", record | {"problems": []}, by="code", why="still needs answers")
         return ("Before the model can be built, ask the user (in one message): " + "; ".join(record["missing"])
                 + ". Then call write_spec with their answers.")
     if part is None:                    # composer.write_cad always passes one; only questions get here without
         return "No part was composed: call write_cad again."
-    record = design(project.sections["spec"], project.sections["bom"], part)
-    if "size_mm" in record and not record["problems"]:
-        try:
-            record["files"], extra = export(record, ROOT / project.id / "cad" / f"v{project.version + 1}")
-            record["problems"] += extra
-        except ImportError:
-            record["problems"].append("CadQuery isn't installed where the app runs, so no files were made")
+    record = build(project, part, ROOT / project.id / "cad" / f"v{project.version + 1}")
     project.set("cad", "model", record, by="code", why=f"built for {record['process']}")
     if "size_mm" not in record:
         return "The model couldn't be checked: " + "; ".join(record["problems"])
-    worst = record["strength"][0] if record["strength"] else None
-    report = (f"Model built: {' x '.join(f'{s:g}' for s in record['size_mm'])} mm, {record['process']} in "
-              f"{record['material']}. How to make it: {'; '.join(record['approach']['steps'])}. ")
-    if worst:
-        report += (f"Strength: the weakest place ({worst['section']}) uses {worst['uses']:.0%} of the allowed "
-                   f"stress (strength / {margin(record):g}). ")
-    report += ("Problems to tell the user: " + "; ".join(record["problems"]) + "." if record["problems"]
-               else "No problems. Ask the user to check the views in the left panel and approve the CAD.")
-    return report
+    return summary(record) + (" Problems to tell the user: " + "; ".join(record["problems"]) + "." if record["problems"]
+                              else " No problems. Ask the user to check the drawing in the left panel and approve "
+                                   "the CAD; the manufacturing page comes after that.")
+
+
+def build(project, part: dict, folder: Path) -> dict:
+    """One part checked, measured and (on WS2) built into files in `folder`: the picked model or a concept."""
+    record = design(project.sections["spec"], {}, part)       # the CAD stage designs for any method (2026-12-16)
+    if "size_mm" in record and not record["problems"]:
+        try:
+            record["files"], extra = export(record, folder)
+            record["problems"] += extra
+        except ImportError:
+            record["problems"].append("CadQuery isn't installed where the app runs, so no files were made")
+        folder.mkdir(parents=True, exist_ok=True)       # the how-it's-made animation needs no CadQuery
+        if made := preview.gif(record, folder / "how_it_is_made.gif"):
+            record.setdefault("files", {})["how it's made (GIF)"] = made
+    return record
+
+
+def summary(record: dict) -> str:
+    """Size, what it is made for and the weakest place, in one or two sentences for the orchestrator."""
+    text = f"{' x '.join(f'{s:g}' for s in record['size_mm'])} mm, " + \
+        (f"about {record['mass_g']:g} g, " if record.get("mass_g") else "")
+    text += (f"designed so any method can make it, sized for {record['material']} ({record['material_why']}). "
+             if record["process"] == data.ANY else
+             f"designed for {record['process']} in {record['material']} ({record['material_why']}). "
+             if "material_why" in record else
+             f"{record['process']} in {record['material']}. How to make it: {'; '.join(record['approach']['steps'])}. ")
+    if worst := (record["strength"] or [None])[0]:
+        text += (f"Strength: the weakest place ({worst['section']}) uses {worst['uses']:.0%} of the allowed "
+                 f"stress (strength / {margin(record):g}).")
+    return "Model built: " + text

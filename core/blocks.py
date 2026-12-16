@@ -13,7 +13,7 @@ Blocks (all edges along x, y, z):
 """
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Axis = Literal["x", "y", "z"]
 Face = Literal["+x", "-x", "+y", "-y", "+z", "-z"]
@@ -32,6 +32,15 @@ class Block(_Form):
     at: Vec = Field(description="box: lowest corner; cylinder: centre of its base; wedge: the corner. mm")
     axis: Axis = Field("z", description="cylinder: the axis it runs along; else 'z'")
     legs: str = Field("", max_length=8, description="wedge: the two leg directions, e.g. '+x,-z'; else ''")
+
+    @model_validator(mode="after")
+    def _legs(self):
+        # Real run 2026-12-16: legs 'no' crashed repair() (it runs before check) and killed the turn. Checked on
+        # reading, so a bad wedge is a normal 'fix this' message to the model.
+        dirs = [d.strip() for d in self.legs.split(",")]
+        if self.kind == "wedge" and (len(dirs) != 2 or any(d not in DIRS for d in dirs) or DIRS[dirs[0]][0] == DIRS[dirs[1]][0]):
+            raise ValueError(f"{self.name}: legs must name two different axes, e.g. '+x,-z' (got {self.legs!r})")
+        return self
 
 
 class Place(_Form):
@@ -77,6 +86,40 @@ def box(b: Block) -> tuple[list[float], list[float]]:
     return lo, hi
 
 
+def outline(part: dict, h: int, v: int) -> list[tuple]:
+    """Each block as seen along the third axis (a view for drawings and the how-it's-made pictures): ('poly', points) or ('circle', centre, radius, inner radius)."""
+    out = []
+    for raw in part["blocks"]:
+        b = Block.model_validate(raw)
+        legs = [DIRS[d.strip()] for d in b.legs.split(",")] if b.kind == "wedge" else []
+        if b.kind == "cylinder" and "xyz".index(b.axis) == 3 - h - v:          # seen end on: a circle
+            out.append(("circle", (b.at[h], b.at[v]), b.size[0] / 2, b.size[2] / 2))
+        elif legs and {axis for axis, _ in legs} == {h, v}:                     # a rib seen flat: a triangle
+            pts = [(b.at[h], b.at[v])]
+            for (axis, sign), length in zip(legs, b.size[:2]):
+                p = [b.at[h], b.at[v]]
+                p[0 if axis == h else 1] += sign * length
+                pts.append(tuple(p))
+            out.append(("poly", pts))
+        else:                                                                   # its outline: a rectangle
+            lo, hi = box(b)
+            out.append(("poly", [(lo[h], lo[v]), (hi[h], lo[v]), (hi[h], hi[v]), (lo[h], hi[v])]))
+    return out
+
+
+def extent(shapes: list[tuple]) -> tuple[float, float, float, float]:
+    xs, ys = [], []
+    for s in shapes:
+        if s[0] == "poly":
+            xs += [p[0] for p in s[1]]
+            ys += [p[1] for p in s[1]]
+        else:
+            (cx, cy), r = s[1], s[2]
+            xs += [cx - r, cx + r]
+            ys += [cy - r, cy + r]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
 TOL = 0.01
 
 
@@ -107,6 +150,18 @@ def _real(b: Block, lo: list[float], hi: list[float], least: float) -> bool:
     if any(lo[k] - TOL <= e <= hi[k] + TOL for e in ends) and face(k) and near < b.size[0] / 2:
         return True
     return size[k] >= least - TOL and near <= b.size[0] / 2 - least
+
+
+def volume(part) -> float:
+    """Material volume in cm3 from the blocks (a wedge is half its box). shortcut: holes and overlaps are not
+    subtracted, so a few % high; the CAD solid gives the exact value once CadQuery builds it."""
+    total = 0.0
+    for b in part.blocks:
+        if b.kind == "cylinder":
+            total += 3.14159 / 4 * (b.size[0] ** 2 - b.size[2] ** 2) * b.size[1]
+        else:
+            total += b.size[0] * b.size[1] * b.size[2] * (0.5 if b.kind == "wedge" else 1)
+    return round(total / 1000, 2)
 
 
 def face_size(b: Block, face: str) -> tuple[float, float]:
@@ -152,9 +207,15 @@ def check(part: Part, feats: list[dict], least: float = 1.0) -> list[str]:
             errors.append(f"{p.interface} on {p.block}: no such {'interface' if not f else 'block'}")
             continue
         where[f["role"]] = where.get(f["role"], p.block)
-        if "pad" in f and not all(x <= y + 0.05 for x, y in zip(sorted(f["pad"]), sorted(face_size(b, p.face)))):
+        fits = lambda face: all(x <= y + 0.05 for x, y in zip(sorted(f["pad"]), sorted(face_size(b, face))))
+        if "pad" in f and not fits(p.face):
+            # Real run 2026-12-16: 'make it bigger' sent it over the size limit and back (40 -> 43.6 -> 40),
+            # while the same block's +z face already fit. Name the faces that fit: geometry, any product.
+            other = [d for d in DIRS if fits(d)]
             errors.append(f"{p.interface}: its holes need {f['pad'][0]:g} x {f['pad'][1]:g} mm but {p.block}'s "
-                          f"{p.face} face is {' x '.join(f'{s:g}' for s in face_size(b, p.face))} mm: make it bigger")
+                          f"{p.face} face is {' x '.join(f'{s:g}' for s in face_size(b, p.face))} mm: "
+                          + (f"its {' and '.join(other)} faces fit; use the one that faces what this interface "
+                             "touches, or make the block bigger" if other else "make it bigger"))
         if f["kind"] == "bore" and (b.kind != "cylinder" or p.face[1] != b.axis):
             errors.append(f"{p.interface} is a bore: place it on the end face of a cylinder along its axis")
     path = part.load_path
@@ -198,3 +259,74 @@ def tidy(part: Part, least: float) -> list[str]:
                                f"{blo[m]:g}..{bhi[m]:g} mm), which leaves a step: line them up, or let one "
                                "cover the other fully")
     return out
+
+
+SNAP_MM = 3.0     # a gap up to this is a slip, not a design idea: code closes it (rule of thumb, 2026-12-16)
+
+
+def _gap(a: Block, b: Block, least: float) -> tuple[int, float] | None:
+    """(axis, move) that makes block a sit flat on block b, if a misses b along one axis by at most SNAP_MM
+    and they line up (at least `least` mm) on the other two."""
+    (alo, ahi), (blo, bhi) = box(a), box(b)
+    apart = [(n, blo[n] - ahi[n] if blo[n] > ahi[n] else bhi[n] - alo[n] if alo[n] > bhi[n] else 0.0)
+             for n in range(3)]
+    gaps = [(n, g) for n, g in apart if abs(g) > TOL]
+    if len(gaps) != 1 or abs(gaps[0][1]) > SNAP_MM:
+        return None
+    n = gaps[0][0]
+    if any(min(ahi[m], bhi[m]) - max(alo[m], blo[m]) < least - TOL for m in range(3) if m != n):
+        return None
+    return gaps[0]
+
+
+def _route(part: Part, start: str, end: str, least: float) -> list[str] | None:
+    """The shortest chain of blocks sharing faces from start to end: the way the load runs."""
+    blocks, seen, todo = {b.name: b for b in part.blocks}, {start: [start]}, [start]
+    while todo:
+        name = todo.pop(0)
+        if name == end:
+            return seen[name]
+        for other in blocks:
+            if other not in seen and joined(blocks[name], blocks[other], least):
+                seen[other] = seen[name] + [other]
+                todo.append(other)
+    return None
+
+
+def repair(part: Part, feats: list[dict], least: float) -> tuple[Part, list[str]]:
+    """Slips code fixes itself instead of sending them back (real run 2026-12-14: 17 of 22 composer answers
+    were rejected, often for a block a few mm off its neighbour or a load path in the wrong order).
+    A block that misses another by up to SNAP_MM is moved flush; the load path is worked out from the
+    geometry. Bigger problems still go back to the AI. Returns the repaired part and what code changed."""
+    part, notes = part.model_copy(deep=True), []
+    blocks = part.blocks
+    reached = {blocks[0].name}
+    changed = True
+    while changed:
+        changed = False
+        for b in blocks:
+            if b.name in reached:
+                continue
+            if any(joined(b, o, least) for o in blocks if o.name in reached):
+                reached.add(b.name)
+                changed = True
+                continue
+            for o in (o for o in blocks if o.name in reached):
+                if fix := _gap(b, o, least):
+                    n, move = fix
+                    b.at[n] = round(b.at[n] + move, 3)
+                    notes.append(f"moved {b.name} {move:+g} mm along {'xyz'[n]} to sit flat on {o.name}")
+                    reached.add(b.name)
+                    changed = True
+                    break
+    roles = {f["name"]: f["role"] for f in feats}
+    where = {}
+    for p in part.places:
+        where.setdefault(roles.get(p.interface), p.block)
+    names = {b.name for b in blocks}
+    if where.get("load") in names and where.get("fixed") in names:
+        route = _route(part, where["load"], where["fixed"], least)
+        if route and route != part.load_path:
+            notes.append(f"load path set from the geometry: {' -> '.join(route)}")
+            part.load_path = route
+    return part, notes

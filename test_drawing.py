@@ -26,3 +26,15 @@ print("ok: size box: dimension lines from size_limit, key dimensions listed, non
 svg = parts_board({"nodes": [{"id": "i", "name": "M3 x 5 heat-set insert", "count": 8, "make_buy": "buy", "kind": "insert"}]})
 assert "<circle" in svg and "<rect x=\"10\"" not in svg
 print("ok: inserts and nuts are fasteners in the drawing")
+
+# 2026-12-16: the drawing sheet, front / from the left / from above, first-angle, with the outer sizes.
+from core.drawing import sheet
+bracket = {"blocks": [{"name": "wall plate", "kind": "box", "size": [8, 20, 100], "at": [0, 0, 0]},
+                      {"name": "arm", "kind": "box", "size": [150, 20, 8], "at": [0, 0, 92]},
+                      {"name": "rib", "kind": "wedge", "size": [60, 60, 4], "at": [8, 8, 92], "legs": "+x,-z"},
+                      {"name": "hub", "kind": "cylinder", "size": [10, 20, 4], "at": [100, 0, 50], "axis": "y"}]}
+svg = sheet(bracket, "wall shelf bracket")
+assert all(t in svg for t in (">front<", ">from the left<", ">from above<", ">150<", ">100<", ">20<", "first-angle"))
+assert svg.count("<circle") == 2                     # the hub seen end-on from the front: ring = 2 circles
+assert svg.count("<polygon") >= 9                    # every block in every view
+print("ok: drawing sheet with three views and the outer sizes")

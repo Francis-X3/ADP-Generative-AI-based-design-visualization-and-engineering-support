@@ -1,0 +1,18 @@
+{
+  "name": "battery holder",
+  "level": "Engineer",
+  "opening": "I want to make one part: a battery holder for the top plate of my drone.",
+  "facts": [
+    "It is one single part, not an assembly.",
+    "It holds a 4S 1500 mAh LiPo battery of 180 g, 75 x 35 x 35 mm.",
+    "It is screwed to the drone's carbon top plate with 2 M3 screws, 30 mm apart.",
+    "It must survive a crash and vibration; use a safety factor of 2.",
+    "Any method in the lab is fine, the material is up to you.",
+    "It must fit in 100 x 50 x 45 mm.",
+    "It may weigh at most 40 g.",
+    "I need 1 piece."
+  ],
+  "expect": {
+    "spec": {"quantity": 1, "carried_mass": 180, "size_limit": [100, 50, 45], "mass_limit": 40}
+  }
+}

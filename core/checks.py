@@ -26,7 +26,7 @@ class Shape:
 
 def check(shape: Shape, process: str, material: str = "") -> tuple[list[str], dict]:
     """(problems, facts). Each problem says what to change; facts are what passed (machine, stock)."""
-    rules, problems, facts = data.method_rules()[process], [], {}
+    rules, problems, facts = data.rules(process), [], {}
     if shape.min_wall_mm < rules["min_wall_mm"]:
         problems.append(f"thinnest wall {shape.min_wall_mm:g} mm is under {rules['min_wall_mm']:g} mm for "
                         f"{process}: make it thicker")

@@ -2,34 +2,36 @@
 
 The agents always build the same full spec. A level changes how questions are put, never what is
 stored, so a level can change mid-session without breaking anything (decided 2026-12-05/10):
-  Beginner  knows nothing: the assistant proposes every value with a plain reason; the user says yes or no.
-  Maker     is asked field by field, with a suggestion and a few options to pick from.
-  Engineer  gives exact technical values; no hand-holding.
+  Beginner  knows nothing: 2-3 options per question, each with why it matters in plain words; one recommended.
+  Maker     the same 2-3 options with their trade-off (user 2026-12-16: options help them decide).
+  Engineer  one proposed value per question, answered yes or no; exact values; no hand-holding.
 """
 
 LEVELS = {
     "Beginner": {
         "talk": "The user is a beginner and knows nothing about engineering or manufacturing. Use plain "
                 "words; explain any technical word in a few words. Keep answers short and friendly.",
-        "ask": "Never ask an open question. For EVERY field still missing, in ONE message as a numbered list, "
-               "PROPOSE one concrete value that is typical for this part with a one-line plain reason, then ask "
-               "once 'OK, or would you like something else?' (user request 2026-12-14). Example for one item: 'Most phone holders have walls about 3 mm thick, so I suggest "
-               "3 mm. OK, or would you like something else?'. Never ask the user for forces, "
-               "tolerances or hole patterns: suggest them.",
+        "ask": "Never ask an open question. For EVERY field still missing, in ONE message as a numbered list: "
+               "give 2-3 concrete options, each with one plain line on why it matters for THIS part (what it "
+               "changes: strength, weight, print time, cost), mark the one you recommend, and ask them to reply "
+               "with the option (user request 2026-12-16). Example item: '1. Wall thickness: a) 2 mm: light, "
+               "fine for a phone; b) 3 mm (recommended): survives drops; c) 4 mm: very stiff, heavier and slower "
+               "to print.' Never ask the user for forces, tolerances or hole patterns: offer them as options.",
     },
     "Maker": {
         "talk": "The user builds things as a hobby. Give values with units and briefly explain your choices.",
         "ask": "Ask about ALL missing fields in ONE message, as a numbered list (user request 2026-12-14). "
-               "Each item: a short question, your suggestion with its reason, and 2-3 common options. Example "
-               "item: 'Which material? I suggest PETG (tough, easy to "
-               "print). Options: PLA, PETG, ASA.'",
+               "Each item: a short question and 2-3 options, each with why it matters (its trade-off), the one "
+               "you recommend marked (user request 2026-12-16). Example item: 'Material? a) PLA: easy, but soft "
+               "in heat; b) PETG (recommended): tough, fine outdoors; c) ASA: UV-proof, needs an enclosure.'",
     },
     "Engineer": {
         "talk": "The user is an engineer. Be concise and technical; raw values with units; explain only "
                 "when asked.",
         "ask": "Ask for the exact technical value each missing field needs, in its form and unit "
-               "(e.g. 'clamp bore diameter, mm, with tolerance'). No suggestions "
-               "unless the user asks. You may ask for all missing fields in one short list.",
+               "(e.g. 'clamp bore diameter, mm, with tolerance'). Where you have a sound value, propose ONE "
+               "with its basis so they can answer yes or no (user request 2026-12-16), e.g. 'Bore 22.2 mm H7 "
+               "(22 mm bar + 0.2 print allowance)? yes/no'. You may ask all fields in one short list.",
     },
 }
 DEFAULT = "Maker"

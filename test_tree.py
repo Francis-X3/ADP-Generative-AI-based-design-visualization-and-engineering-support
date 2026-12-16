@@ -155,3 +155,14 @@ ft.sections["spec"]["quantity"] = {"value": 4, "status": "given", "evidence": "m
 _from_tree(ft, "bracket")
 assert ft.sections["spec"]["quantity"]["value"] == 4
 print("ok: name and count come from the tree pick by code, never over the user's words")
+
+# 2026-12-16 (logs: ~30 parent rejections, a 2.5 min tree): code repairs parent slips; a right tree is untouched.
+from core.tree import repair
+box = lambda i, level, parent, mb="make": {"id": i, "name": i, "count": 1, "level": level, "parent": parent,
+                                           "make_buy": mb, "material_class": "plastic", "kind": ""}
+slips = Tree.model_validate({"reason": "x", "nodes": [box("arm", 1, "root"), box("mount", 1, "arm"),
+                                                      box("motor", 2, "mount", "buy")]})
+fixed, notes = repair(slips)
+assert [(n.id, n.level, n.parent) for n in fixed.nodes] == [("arm", 1, ""), ("mount", 2, "arm"), ("motor", 2, "arm")], notes
+assert repair(shelf) == (shelf, []) or repair(shelf)[1] == []                  # a right tree: no notes
+print("ok: code repairs tree parent slips; a right tree is left alone")

@@ -47,7 +47,7 @@ def wall(b: Block) -> float:
 
 def shape(part: Part, feats: list[dict], process: str) -> Shape:
     """The Shape summary of the part as the AI composed it (pieces B and C read this)."""
-    rules, blocks = data.method_rules()[process], {b.name: b for b in part.blocks}
+    rules, blocks = data.rules(process), {b.name: b for b in part.blocks}
     corners = [box(b) for b in part.blocks]
     lo = [min(c[0][m] for c in corners) for m in range(3)]
     hi = [max(c[1][m] for c in corners) for m in range(3)]

@@ -1,0 +1,22 @@
+{
+  "name": "shelf bracket",
+  "level": "Maker",
+  "opening": "I want to build a wall shelf for my books.",
+  "pick": "bracket",
+  "facts": [
+    "It is a wall shelf for books, made of several parts: one wooden board and two brackets.",
+    "It hangs indoors, in my living room, on a brick wall.",
+    "The board is pine, 600 mm long, 200 mm deep and 18 mm thick. I buy the board.",
+    "The two brackets are the parts I want to make. They should be 3D printed in PETG.",
+    "The books weigh about 10 kg in total, so each bracket carries 5 kg.",
+    "Each bracket is screwed to the wall with 2 screws, 5 mm wood screws in wall plugs, 100 mm apart.",
+    "The board is screwed onto each bracket with 2 wood screws, 4 mm, 100 mm apart.",
+    "One bracket must fit in 220 x 40 x 220 mm.",
+    "One bracket may weigh at most 150 g.",
+    "I need 2 brackets."
+  ],
+  "expect": {
+    "spec": {"quantity": 2, "carried_mass": 5000, "size_limit": [220, 40, 220], "mass_limit": 150, "made_with": "PETG"},
+    "bom": {"chosen_method": "print"}
+  }
+}
