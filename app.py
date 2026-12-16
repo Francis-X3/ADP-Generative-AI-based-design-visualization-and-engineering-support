@@ -7,6 +7,7 @@ This file only displays. The design lives in core/state.py, model calls in core/
 the orchestrator's decisions in core/orchestrator.py.
 """
 import json
+from functools import lru_cache
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -48,7 +49,15 @@ def save_uploads(uploads) -> list[str]:
 
 
 def session_label(folder: Path) -> str:
-    """'14 Dec 09:12 · phone holder · 3/4 approved' instead of the folder's random id."""
+    """'14 Dec 09:12 · phone holder · 3/4 approved' instead of the folder's random id. A file is read again only
+    when it changed (audit 2026-12-16: every click parsed every session's design.json)."""
+    stamp = lambda f: f.stat().st_mtime if f.exists() else 0
+    return _label(str(folder), stamp(folder), stamp(folder / "design.json"))
+
+
+@lru_cache(maxsize=512)          # one entry per session version, shared by everyone using the app
+def _label(path: str, _folder_time: float, _design_time: float) -> str:
+    folder = Path(path)
     try:
         design = json.loads((folder / "design.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):            # a session with no design yet, or a broken file
@@ -250,7 +259,9 @@ with right:
         if images:
             st.session_state.uploads_sent = st.session_state.get("uploads_sent", 0) + 1
         project.save(ROOT)                       # the turn's thread loads the design from disk
-        turns.start(pid, prompt, images, tier, spoken=bool(spoken) and not typed)   # speak back only to voice
+        if not turns.start(pid, prompt, images, tier, spoken=bool(spoken) and not typed):   # speak back only to voice
+            st.session_state.voice_error = ("Someone else is working in this session right now; your message "
+                                            "was not sent. Send it again when their answer appears.")
         st.rerun()
     if busy:
         with live:

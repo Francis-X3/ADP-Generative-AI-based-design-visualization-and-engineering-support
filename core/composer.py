@@ -12,6 +12,7 @@ from core import blocks, cad, data
 from core.agents import APP_SAYS, write_spec
 from core.audit import audited
 from core.levels import DEFAULT
+from core.schemas import errors_of
 from core.strength import thickness_for
 
 COMPOSER = (
@@ -58,7 +59,7 @@ def task(spec: dict, bom: dict, change: str, current: dict | None) -> str:
                       f"{f['pad'][0]:g} x {f['pad'][1]:g} mm" if "pad" in f else "")
                       + (f", bore {f['bore_d']:g} mm" if "bore_d" in f else "") + ")" for f in made)
     widths = sorted({round(f["pad"][1]) for f in made if "pad" in f} or {20})
-    guide = "\n".join(f"- {w} mm wide, load {lever} mm away: at least {thickness_for(record['load_n'], lever, w, record['values']['strength_mpa']):g} mm thick"
+    guide = "\n".join(f"- {w} mm wide, load {lever} mm away: at least {thickness_for(record['load_n'], lever, w, cad.allowed(record)):g} mm thick"
                       for w in widths for lever in (25, 50, 100, 150))
     wanted = {k: (spec.get(k) or {}).get("value") for k in
               ("part_type", "holds", "connects_to", "size_limit", "key_dimensions", "interfaces")}
@@ -99,14 +100,14 @@ def write_cad(change: str, project, conversation: list[dict] | None = None, leve
         try:                                            # pydantic's errors include 'EOF while parsing' for a
             part = blocks.Part.model_validate_json(answer)   # cut-off answer: audit retries those fresh
         except ValidationError as error:
-            return [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors()]
+            return errors_of(error)
         return cad.design(spec, bom, part.model_dump())["problems"]
 
     def present(answer: str) -> str:
         rec = cad.design(spec, bom, json.loads(answer))
         worst = rec.get("strength", [{}])[0] if rec.get("strength") else {}
         return (f"{answer}\n\nMeasured by code: {' x '.join(f'{s:g}' for s in rec.get('size_mm', []))} mm; "
-                f"weakest place {worst.get('section', '-')} uses {worst.get('uses', 0):.0%} of the strength.")
+                f"weakest place {worst.get('section', '-')} uses {worst.get('uses', 0):.0%} of the allowed stress (strength / safety margin).")
 
     try:
         answer, objections = audited("part_composer", task(spec, bom, change, current), project, system=COMPOSER,

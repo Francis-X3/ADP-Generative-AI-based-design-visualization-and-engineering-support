@@ -1,7 +1,8 @@
 """Self-check for core/bom.py: the BOM form, its code checks and the comparison. Run: python test_bom.py"""
 import json
 
-from core.bom import FORM, Bom, check, compare, parse, stock_profile
+from core.bom import FORM, Bom, check, compare, stock_profile
+from core.schemas import parse
 
 # The approved spec, as it is stored in the design.
 spec = {"size_limit": {"value": [40, 40, 30], "unit": "mm", "status": "given"},
@@ -24,7 +25,7 @@ good = {
 }
 
 # 1. A good BOM passes; the form Ollama gets requires every key.
-bom, errors = parse(json.dumps(good))
+bom, errors = parse(json.dumps(good), Bom)
 assert bom and not errors and check(bom, spec) == [], (errors, check(bom, spec))
 assert set(FORM["required"]) == set(Bom.model_fields)
 

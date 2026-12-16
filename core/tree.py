@@ -7,7 +7,7 @@ Assembly: the whole object. One part: no tree; code writes a single box (core/ag
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from core import data
 
@@ -41,13 +41,6 @@ class Tree(_Form):
 
 
 FORM = Tree.model_json_schema(mode="serialization")
-
-
-def parse(text: str) -> tuple[Tree | None, list[str]]:
-    try:
-        return Tree.model_validate_json(text), []
-    except ValidationError as error:
-        return None, [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors()]
 
 
 def kinds() -> str:

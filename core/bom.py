@@ -8,7 +8,7 @@ Who does what (judgement = specialist, one right answer = code):
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from core import data
 
@@ -53,13 +53,6 @@ class Bom(_Form):
 
 
 FORM = Bom.model_json_schema(mode="serialization")
-
-
-def parse(text: str) -> tuple[Bom | None, list[str]]:
-    try:
-        return Bom.model_validate_json(text), []
-    except ValidationError as error:
-        return None, [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors()]
 
 
 def _value(spec: dict, field: str):

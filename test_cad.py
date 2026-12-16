@@ -13,7 +13,7 @@ spec = {"interfaces": {"value": [
             {"name": "wall side", "touches": "wall", "kind": "screw holes", "role": "fixed", "count": 2,
              "spacing": 60, "screw": "wood screw 4 x 30"},
             {"name": "board side", "touches": "wood board", "kind": "contact face", "role": "load"}]},
-        "size_limit": {"value": [200, 40, 150]}, "design_load": {"value": 29.4}}
+        "size_limit": {"value": [200, 40, 150]}, "design_load": {"value": 14.7}}   # margin 2 (2026-12-16): half the old 29.4 N
 bom = lambda m, mat: {"chosen_method": m, "comparison": [{"method": m, "material": mat,
                                                            "values": data.properties(mat, m)}]}
 # The shelf bracket as the composer would write it (z up as used).
@@ -30,7 +30,7 @@ assert rec["approach"]["up"] == "y" and rec["strength"][0]["ok"]
 
 # Problems go back to the composer with what to change; questions go to the user.
 thin = {**part, "blocks": [dict(part["blocks"][0], size=[2, 20, 100]), *part["blocks"][1:]]}
-assert any("would break" in p for p in cad.design(spec, bom("3D printing", "PETG"), thin)["problems"])
+assert any("of the allowed stress" in p for p in cad.design(spec, bom("3D printing", "PETG"), thin)["problems"])
 assert "the design load" in cad.design({**spec, "design_load": None}, bom("3D printing", "PETG"), part)["missing"][0]
 big = {**spec, "size_limit": {"value": [100, 40, 120]}}            # 150 mm arm: longer than any side
 assert any("over the size limit" in p for p in cad.design(big, bom("3D printing", "PETG"), part)["problems"])

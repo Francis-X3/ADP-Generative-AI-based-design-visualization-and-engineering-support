@@ -28,7 +28,7 @@ spec = {"part_type": {"value": "shelf bracket"}, "holds": {"value": "wood board"
             {"name": "wall side", "touches": "wall", "kind": "screw holes", "role": "fixed", "count": 2,
              "spacing": 60, "screw": "wood screw 4 x 30"},
             {"name": "board side", "touches": "wood board", "kind": "contact face", "role": "load"}]},
-        "size_limit": {"value": [200, 40, 150]}, "design_load": {"value": 29.4}}
+        "size_limit": {"value": [200, 40, 150]}, "design_load": {"value": 14.7}}   # margin 2 (2026-12-16): half the old 29.4 N
 bom = {"chosen_method": "3D printing", "comparison": [{"method": "3D printing", "material": "PETG",
                                                         "values": data.properties("PETG", "3D printing")}]}
 p = Project(id="composer-test")

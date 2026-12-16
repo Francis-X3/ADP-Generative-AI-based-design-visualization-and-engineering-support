@@ -84,6 +84,12 @@ assert design_load(d) is None                                   # no factor yet:
 d["safety_factor"] = suggest_factor(d)
 assert design_load(d)["value"] == 11.8                          # 120 g x 9.81 x 10
 assert suggest_factor(dict(d, safety_factor={"value": 3, "status": "given"})) is None   # the user's factor stays
+# Audit 2026-12-16: a heavier load case added after the user confirmed a factor is asked again, once.
+low = dict(d, safety_factor={"value": 3, "status": "accepted", "evidence": "ok"})
+again = suggest_factor(low, cases_changed=True)
+assert again["value"] == 10 and again["status"] == "estimated" and "was 3" in again["evidence"]
+assert suggest_factor(low) is None                                             # no change: their 3 stays
+assert suggest_factor(dict(low, safety_factor={"value": 12, "status": "given"}), cases_changed=True) is None
 assert design_load(dict(d, carried_mass={"status": "missing"})) is None
 stack = [{"name": "base", "touches": "flight controller", "kind": "screw holes", "role": "fixed", "count": 4,
           "diameter": 3.2, "spacing": 30.5, "screw": "M3"}]

@@ -5,7 +5,7 @@ to. Nothing is picked from a list: the object is whatever the user describes. Co
 schemas.check_fields (every field filled or marked missing, 'given' values quoted); the auditor checks that
 nothing was guessed.
 """
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.schemas import Text
 
@@ -21,13 +21,6 @@ class Purpose(BaseModel):
 
 
 FORM = Purpose.model_json_schema(mode="serialization")
-
-
-def parse(text: str) -> tuple[Purpose | None, list[str]]:
-    try:
-        return Purpose.model_validate_json(text), []
-    except ValidationError as error:
-        return None, [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors()]
 
 
 def name(config: dict) -> str:

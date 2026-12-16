@@ -9,7 +9,8 @@ from pydantic import BaseModel
 from core import bom, configuration, data, tree
 from core.audit import audited
 from core.levels import DEFAULT, spec_rules
-from core.schemas import PATCH_FORM, Spec, check, check_fields, design_load, merge, missing, suggest_factor, to_confirm
+from core.schemas import (PATCH_FORM, Spec, check, check_fields, design_load, merge, missing, parse, suggest_factor,
+                          to_confirm)
 from core.state import DEPENDS_ON, Project
 
 # made_with may leave the choice open: the BOM compares all methods anyway.
@@ -179,7 +180,9 @@ def write_spec(conversation: list[dict], project: Project, level: str = DEFAULT)
                                  schema=PATCH_FORM, validate=validate, checklist=SPEC_CHECKLIST, present=present)
     spec, _, _ = merge(current, answer)
     before = _write_fields("spec", spec, "spec_specialist", project)
-    if (factor := suggest_factor(project.sections["spec"])) and factor != project.sections["spec"].get("safety_factor"):
+    cases_changed = (current.get("load_case") or {}).get("value") != spec.load_case.value   # really, not repeated
+    if (factor := suggest_factor(project.sections["spec"], cases_changed)) and \
+            factor != project.sections["spec"].get("safety_factor"):
         project.set("spec", "safety_factor", factor, by="code", why=factor["evidence"])
     if load := design_load(project.sections["spec"]):          # calculated by code, for the FEA later
         project.set("spec", "design_load", load, by="code", why=load["evidence"])
@@ -226,7 +229,7 @@ def write_config(conversation: list[dict], project: Project) -> str:
     user_text, task = _from_chat(conversation, "config", project)
 
     def validate(answer: str) -> list[str]:
-        result, errors = configuration.parse(answer)
+        result, errors = parse(answer, configuration.Purpose)
         return errors or check_fields(result, user_text)
 
     answer, objections = audited("config_specialist", task, project, system=PURPOSE_SPECIALIST,
@@ -296,7 +299,7 @@ def write_bom(project: Project) -> str:
             f"Hardware catalog (use these ids only):\n{catalog}\n\nFill in the BOM form.")
 
     def validate(answer: str) -> list[str]:
-        result, errors = bom.parse(answer)
+        result, errors = parse(answer, bom.Bom)
         return errors or bom.check(result, spec)
 
     answer, objections = audited("bom_specialist", task, project, system=BOM_SPECIALIST,
@@ -323,17 +326,6 @@ def write_bom(project: Project) -> str:
 def _bom_reason(field: str, result) -> str:
     return {"volume_cm3": result.volume_reason, "recommended": result.recommended_reason}.get(
         field, "BOM specialist's estimate from the approved spec")
-
-
-if __name__ == "__main__":
-    demo = Project(id="spec-check")
-    talk = [{"role": "user", "content": "I need a mount for my GoPro on my 5 inch quad. Print it in PETG please."}]
-    print(write_spec(talk, demo))
-    for name, v in demo.sections["spec"].items():
-        print(f"  {name:13} {v['status']:9} {v['value']!s:20} <- {v['evidence']}")
-    for e in demo.log:
-        if e.action in ("reject", "agree", "disagree"):
-            print(f"  [{e.action}] {e.detail[:150]}")
 
 
 def _from_tree(project: Project, picked: str) -> None:
@@ -420,7 +412,7 @@ def write_tree(conversation: list[dict], project: Project) -> str:
             f"The user's NEWEST message: {conversation[-1]['content']}\n\nBuild the whole object's tree.")
 
     def validate(answer: str) -> list[str]:
-        result, errors = tree.parse(answer)
+        result, errors = parse(answer, tree.Tree)
         return errors or tree.check(result, root)
 
     answer, objections = audited("tree_specialist", task, project, system=TREE_SPECIALIST,
@@ -441,3 +433,14 @@ def write_tree(conversation: list[dict], project: Project) -> str:
     if objections:
         report += f" The auditor still disagrees: {objections[0]}"
     return report
+
+
+if __name__ == "__main__":
+    demo = Project(id="spec-check")
+    talk = [{"role": "user", "content": "I need a mount for my GoPro on my 5 inch quad. Print it in PETG please."}]
+    print(write_spec(talk, demo))
+    for name, v in demo.sections["spec"].items():
+        print(f"  {name:13} {v['status']:9} {v['value']!s:20} <- {v['evidence']}")
+    for e in demo.log:
+        if e.action in ("reject", "agree", "disagree"):
+            print(f"  [{e.action}] {e.detail[:150]}")

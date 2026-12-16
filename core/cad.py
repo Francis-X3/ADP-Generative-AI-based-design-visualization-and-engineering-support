@@ -12,6 +12,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from core import approach, blocks, checks, data, features, measure, strength
+from core.schemas import errors_of
 
 
 def inputs(spec: dict, bom: dict) -> tuple[dict, list[dict]]:
@@ -57,7 +58,7 @@ def design(spec: dict, bom: dict, part: dict) -> dict:
     try:
         p = sized(blocks.Part.model_validate(part), made)
     except ValidationError as error:
-        return record | {"problems": [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors()]}
+        return record | {"problems": errors_of(error)}
     process, least = record["process"], data.method_rules()[record["process"]]["min_wall_mm"]
     record |= {"part": p.model_dump(), "features": made}
     if errors := blocks.check(p, made, least):
@@ -68,12 +69,22 @@ def design(spec: dict, bom: dict, part: dict) -> dict:
             any(s > l + 0.05 for s, l in zip(sorted(shape.size_mm), sorted(limit))):
         problems.append(f"{' x '.join(f'{s:g}' for s in shape.size_mm)} mm is over the size limit "
                         f"{' x '.join(f'{v:g}' for v in limit)} mm")
-    rows = strength.check(measure.sections(p, made), record["load_n"], record["values"]["strength_mpa"],
-                          record["values"]["E_mpa"])
-    problems += [f"{r['section']} uses {r['uses']:.0%} of the material strength: it would break; make it "
-                 "thicker or wider there" for r in rows if not r["ok"]]
+    rows = strength.check(measure.sections(p, made), record["load_n"], allowed(record), record["values"]["E_mpa"])
+    problems += [f"{r['section']} uses {r['uses']:.0%} of the allowed stress (strength / safety margin "
+                 f"{margin(record):g}): make it thicker or wider there" for r in rows if not r["ok"]]
     return record | {"size_mm": list(shape.size_mm), "approach": how, "facts": facts, "strength": rows,
                      "problems": problems}
+
+
+def margin(record: dict) -> float:
+    """The safety margin on top of the load factor (user 2026-12-16: 2, as decided for stage 3). It covers what
+    the hand formula and the unverified material values miss. Per method in data/method_rules.csv."""
+    return data.method_rules()[record["process"]]["margin"]
+
+
+def allowed(record: dict) -> float:
+    """The stress a section may reach: the material's strength divided by the margin (MPa)."""
+    return record["values"]["strength_mpa"] / margin(record)
 
 
 def sized(part: blocks.Part, feats: list[dict]) -> blocks.Part:
@@ -166,7 +177,8 @@ def write_cad(project, part: dict | None = None) -> str:
     report = (f"Model built: {' x '.join(f'{s:g}' for s in record['size_mm'])} mm, {record['process']} in "
               f"{record['material']}. How to make it: {'; '.join(record['approach']['steps'])}. ")
     if worst:
-        report += f"Strength: the weakest place ({worst['section']}) uses {worst['uses']:.0%} of the strength. "
+        report += (f"Strength: the weakest place ({worst['section']}) uses {worst['uses']:.0%} of the allowed "
+                   f"stress (strength / {margin(record):g}). ")
     report += ("Problems to tell the user: " + "; ".join(record["problems"]) + "." if record["problems"]
                else "No problems. Ask the user to check the views in the left panel and approve the CAD.")
     return report

@@ -26,6 +26,9 @@ turns.start("t1", "a wall shelf", [], "Maker", spoken=False)
 # While it runs: the user's message is in the chat, the step is already saved, the page could read both.
 assert turns.job("t1") is not None
 assert turns.load_chat("t1")[-1] == {"role": "user", "content": "a wall shelf", "images": []}
+# Audit 2026-12-16: a second person in the same session can't start a second turn on top of it.
+assert turns.start("t1", "from the other browser", [], "Maker", spoken=False) is False
+assert turns.load_chat("t1")[-1]["content"] == "a wall shelf"
 time.sleep(0.3)
 assert Project.load("t1", turns.ROOT).sections["config"]["object"]["value"] == "shelf"   # saved mid-turn
 assert "config" in turns.job("t1").line or turns.job("t1").line                          # a progress line

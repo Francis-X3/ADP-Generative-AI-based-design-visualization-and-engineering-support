@@ -70,14 +70,18 @@ def job(pid: str) -> Job | None:
     return JOBS[pid] if pid in JOBS and JOBS[pid].running else None
 
 
-def start(pid: str, text: str, images: list[str], level: str, spoken: bool) -> None:
-    """Show the user's message at once and run the turn in its own thread."""
+def start(pid: str, text: str, images: list[str], level: str, spoken: bool) -> bool:
+    """Show the user's message at once and run the turn in its own thread. False if a turn already runs in
+    this session (audit 2026-12-16: two people in one session started two turns; the last save won)."""
+    if job(pid):
+        return False
     history = load_chat(pid)
     add_chat(pid, "user", text, images=images)
     JOBS[pid] = Job()
     JOBS[pid].thread = threading.Thread(target=_turn, args=(JOBS[pid], pid, text, images, history, level, spoken),
                                         daemon=True, name=f"turn-{pid}")
     JOBS[pid].thread.start()
+    return True
 
 
 def _turn(job: Job, pid: str, text: str, images: list[str], history: list[dict], level: str, spoken: bool):

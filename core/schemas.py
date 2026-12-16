@@ -186,7 +186,7 @@ def merge(current: dict, answer: str) -> tuple[Spec | None, list[str], list[str]
     try:
         patch = Patch.model_validate_json(answer)
     except ValidationError as error:
-        return None, [], [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors()]
+        return None, [], errors_of(error)
     # A 'missing' for a field that already has a value is a slip, not a change: it would wipe a known value.
     # shortcut: a user who wants a value removed must give a new one; add an explicit 'clear' if that's needed.
     changed = [n for n, v in patch if v is not None
@@ -197,15 +197,21 @@ def merge(current: dict, answer: str) -> tuple[Spec | None, list[str], list[str]
     try:
         return Spec.model_validate(whole), changed, []
     except ValidationError as error:
-        return None, changed, [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors()]
+        return None, changed, errors_of(error)
 
 
-def parse(text: str) -> tuple[Spec | None, list[str]]:
-    """Qwen's JSON answer -> Spec, or the reasons it doesn't fit the form."""
+def errors_of(error: ValidationError) -> list[str]:
+    """A form error as plain sentences ('field.sub: what is wrong'), the way the model gets them to fix."""
+    return [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors()]
+
+
+def parse(text: str, form: type[BaseModel] = Spec) -> tuple[BaseModel | None, list[str]]:
+    """A model's JSON answer -> the form (spec, purpose, tree, BOM...), or the reasons it doesn't fit.
+    One function for every form (audit 2026-12-16: there were four identical copies)."""
     try:
-        return Spec.model_validate_json(text), []
+        return form.model_validate_json(text), []
     except ValidationError as error:
-        return None, [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors()]
+        return None, errors_of(error)
 
 
 QUOTE_PIECES = re.compile(r"\.\.\.|\u2026|(?<=[.!?;])\s+")     # where a quote may be cut into pieces
@@ -326,14 +332,24 @@ def to_confirm(spec: dict) -> dict[str, str]:
     return ask
 
 
-def suggest_factor(spec: dict) -> dict | None:
+def suggest_factor(spec: dict, cases_changed: bool = False) -> dict | None:
     """Code's suggestion for the load factor: the worst load case's rule of thumb from data/load_cases.csv.
-    Only while the user hasn't stated or confirmed a factor; the user is then asked (to_confirm)."""
+    Only while the user hasn't stated or confirmed a factor; the user is then asked (to_confirm).
+    cases_changed: the load cases changed in this write. A confirmed factor below the new worst case is asked
+    again (audit 2026-12-16: 1.5 accepted for 'static load', then 'drop' (8x) added: the load stayed at 1.5x).
+    Only on that change, so a user who re-confirms their lower factor is not asked again and again."""
     cases = [c for c in spec.get("load_case", {}).get("value") or [] if c in data.load_cases()]
-    if not cases or spec.get("safety_factor", {}).get("status") in ("given", "accepted"):
+    if not cases:
         return None
     worst = max(cases, key=lambda c: data.load_cases()[c]["factor"])
-    return {"value": data.load_cases()[worst]["factor"], "status": "estimated",
+    factor, mine = data.load_cases()[worst]["factor"], spec.get("safety_factor", {})
+    if mine.get("status") in ("given", "accepted"):
+        if not cases_changed or (mine.get("value") or 0) >= factor:
+            return None
+        return {"value": factor, "status": "estimated",
+                "evidence": f"rule of thumb for {worst}, data/load_cases.csv, not verified; was {mine['value']:g} "
+                            f"before {worst} was added"}
+    return {"value": factor, "status": "estimated",
             "evidence": f"rule of thumb for {worst}, data/load_cases.csv, not verified"}
 
 
