@@ -41,3 +41,4 @@ pkill -u $USER -f streamlit; pkill -u $USER -f 'ollama serve'
 | It needs Linux and a big NVIDIA graphics card | The main model alone needs about 20 GB of graphics memory | Use your laptop only to view the app |
 | The data is approximate | Machine sizes and material values are not verified yet | Check them against the FlowFactory file |
 | The AI can get things wrong | Code checks and a second AI review every result, but not perfectly | That is why you approve every step |
+#.....
