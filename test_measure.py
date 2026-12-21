@@ -44,3 +44,34 @@ post = Part(blocks=[Block(name="base", kind="box", size=[40, 40, 5], at=[0, 0, 0
             places=[], load_path=["post", "base"], reason="a post")
 assert shape(post, [], "laser cutting").plates_mm == []                     # a cylinder isn't a flat plate
 print("ok: size, walls, holes, print axes and sections with lever arms measured from the blocks")
+
+# Review 2026-12-16, as pairs (the reviewer's own cases).
+from core.blocks import Part
+from core.strength import check as strength_check
+P = lambda blocks, places, path: Part.model_validate({"doubts": [], "reason": "", "blocks": blocks, "places": places, "load_path": path})
+bx = lambda n, size, at, kind="box", **k: {"name": n, "kind": kind, "size": size, "at": at, "axis": k.get("axis", "z"), "legs": k.get("legs", "")}
+pl = lambda i, b, f: {"interface": i, "block": b, "face": f}
+two = [{"name": "top", "role": "load", "kind": "contact face"}, {"name": "foot", "role": "fixed", "kind": "contact face"}]
+# 1. A post straight under the load: a 2 x 2 x 300 mm PETG post buckles (it passed at any load); 20 x 20 x 60 holds.
+for size, ok in (([2, 2, 300], False), ([20, 20, 60], True)):
+    post = P([bx("post", size, [0, 0, 0])], [pl("top", "post", "+z"), pl("foot", "post", "-z")], ["post"])
+    rows = strength_check(sections(post, two), 9.8, 17.5 / 2, 2000, margin=2)
+    assert rows and all(r["ok"] for r in rows) == ok, (size, rows)
+assert "buckles" in strength_check(sections(P([bx("post", [2, 2, 300], [0, 0, 0])], [pl("top", "post", "+z"), pl("foot", "post", "-z")], ["post"]), two), 9.8, 8.75, 2000, 2)[0]["how"]
+# 2. An arm resting on a 2 mm sliver of a post: the contact patch is checked; resting fully on it, no patch row.
+for x, sliver in ((18, True), (0, False)):
+    arm = P([bx("post", [20, 10, 50], [0, 0, 0]), bx("arm", [100, 10, 5], [x, 0, 50])],
+            [pl("top", "arm", "+z"), pl("foot", "post", "-z")], ["arm", "post"])
+    assert any(s.name.startswith("contact arm-post (2 x 10 mm)") for s in sections(arm, two)) == sliver, [s.name for s in sections(arm, two)]
+# 3. An offset in x and y on a post: one section adds both bendings (it was checked one way at a time).
+off = P([bx("post", [10, 10, 80], [0, 0, 0]), bx("arm", [40, 40, 6], [0, 0, 80])],
+        [pl("top", "arm", "+z"), pl("foot", "post", "-z")], ["arm", "post"])
+both = [s for s in sections(off, two) if s.lever2_mm]
+assert both and "(both ways)" in both[0].name
+# 4. A rib that is the only link between two blocks is checked; with a direct joint too, it is not.
+rib = lambda gap: P([bx("wall", [5, 60, 85], [0, 0, 0]), bx("rib", [40, 40, 4], [5, 28, 80], "wedge", legs="+x,-z"),
+                     bx("shelf", [60, 60, 5], [5 + gap, 0, 80])],
+                    [pl("top", "shelf", "+z"), pl("foot", "wall", "-x")], ["shelf", "rib", "wall"])
+assert any(s.name.startswith("rib") for s in sections(rib(5), two))          # the shelf only rests on the rib
+assert not any(s.name.startswith("rib") for s in sections(rib(0), two))      # the shelf touches the wall too
+print("ok: posts buckle, slivers are checked, both bendings add up, a rib is skipped when it isn't alone")

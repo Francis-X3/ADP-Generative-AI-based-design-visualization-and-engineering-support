@@ -24,6 +24,8 @@ EntryPath = Literal["assembly", "part"]
 # replaces it in step (e).
 # 2026-12-16 (user): CAD before manufacturing. "bom" keeps its name in saved sessions; the app calls it
 # Manufacturing: the methods are compared for the approved shape.
+NOT_NEEDED = {"spec": {"size_limit", "finish"}}    # missing = no limit / no finish, never asked for
+
 DEPENDS_ON = {"config": [], "tree": ["config"], "spec": ["tree"], "cad": ["spec"], "bom": ["cad"]}
 
 
@@ -113,11 +115,13 @@ class Project(BaseModel):
             self.record(by, "state", "path", f"{path} ({why})")
 
     def missing(self, section: str) -> list[str]:
-        """Fields still marked 'missing'. An empty section counts as missing everything."""
+        """Fields still marked 'missing'. An empty section counts as missing everything. A field in NOT_NEEDED
+        may stay missing: it means 'no limit' (user 2026-12-16: the size limit only when they name a space)."""
         data = self.sections[section]
         if not data:
             return ["everything (nothing written yet)"]
-        return [f for f, v in data.items() if isinstance(v, dict) and v.get("status") == "missing"]
+        return [f for f, v in data.items() if isinstance(v, dict) and v.get("status") == "missing"
+                and f not in NOT_NEEDED.get(section, ())]
 
     def approve(self, section: str, by: str = "user") -> None:
         """User approval. Only complete work can be approved, and only after what it is built on."""

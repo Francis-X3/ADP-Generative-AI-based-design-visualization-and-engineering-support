@@ -6,3 +6,6 @@ __pycache__/
 # Personal chat sessions (chat, design, log) and downloaded Piper voices
 sessions/
 voices/
+
+# Tester notes from test runs (local, not part of the app)
+TEST_RUN_*.md

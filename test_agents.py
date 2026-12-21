@@ -203,3 +203,16 @@ except RuntimeError:
 assert len(asked) == 4                                       # 1 + 3 retries: a changing answer may still get there
 audit.ask = real_ask
 print("ok: repeated, swapping or empty answers stop at once; changing answers keep their retries")
+
+# Real run 2026-12-16 (as a pair): 'non' inside 'nonsensical' is not a material; 'aluminium', 'printed' are.
+from core.audit import overrules_user
+u = "Made by 3D printing in PETG. increase the minimum size to 2000x400x4000"
+assert not overrules_user("DISAGREE 1. The size_limit values are nonsensical. The user asked for a minimum size.", u)
+assert overrules_user("DISAGREE The arm should be aluminium, not printed.", u)
+print("ok: the lab-words filter matches whole words only")
+
+# Real run 2026-12-16: the auditor treated the assistant's words as the user's request. The rule is in its prompt
+# (a reasoning rule; only a WS2 run shows whether Gemma follows it).
+from core.audit import AUDITOR
+assert "Only the user's own messages state facts" in AUDITOR and "rightly 'missing'" in AUDITOR
+print("ok: the auditor is told the assistant's words are not facts")

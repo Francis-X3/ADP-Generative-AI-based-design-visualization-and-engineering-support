@@ -13,8 +13,8 @@ from core import cad, composer, configuration
 from core.agents import APP_SAYS, write_bom, write_config, write_spec, write_tree
 from core.levels import DEFAULT, rules
 from core.llm import ask, chat, tool
-from core.schemas import Spec, quotes, to_confirm
-from core.state import Project
+from core.schemas import EVIDENCE_MAX, Spec, quotes, to_confirm
+from core.state import NOT_NEEDED, Project
 
 # A first message can need 4 rounds: way in, purpose, tree (assembly) or spec (one part), then spec.
 MAX_STEPS = 4
@@ -53,6 +53,11 @@ ORCHESTRATOR = (
     "- Never claim a purpose, tree, spec, model or comparison was made or changed unless a tool said so.\n"
     # Real run 2026-12-16: "the wall thickness is 4 mm" was listed as spec, but it was only its own suggestion.
     # Logs 2026-12-16: 30 nudges, a whole extra round each, mostly "I've updated…" / "I'll create…" with no tool.
+    # Real run 2026-12-16: "start the cad and increase the size to ..." went to write_cad with the old spec;
+    # sketches after the manufacturing step re-ran write_bom instead of changing the model.
+    "- A new number or fact for the spec (a size, a weight, a hole) goes to write_spec FIRST, then write_cad.\n"
+    "- A wish to redo or reshape the part (words, sketches, photos), at ANY stage, even after manufacturing: "
+    "call write_cad with mode 'change'. Never write_bom for that.\n"
     "- Call the tool FIRST, in the same message; only then tell the user what it reported. Never write "
     "'I'll create…' or 'I've updated…' without that tool call.\n"
     "- When you sum up the spec, list only values the tool reported; call your own ideas suggestions.\n"
@@ -136,6 +141,18 @@ def _changed_this_turn(project: Project, stage: str) -> bool:
     return False
 
 
+def _pick_in_chat(said: str, project: Project, words: str) -> bool:
+    """Real run 2026-12-21: "i approve concept 1" was refused in a loop; the pick was only a button. The user's
+    message names exactly one concept by the app's own name ('Concept 2'): code picks it, as the button does."""
+    concepts = project.sections["cad"].get("concepts") or []
+    named = [c for c in concepts if re.search(rf"\b{re.escape(c['name'])}\b", said, re.I)]
+    if len(named) != 1:
+        return False
+    if (project.sections["cad"].get("model") or {}).get("part") != named[0]["part"]:
+        project.set("cad", "model", named[0], by="user", why=f"picked {named[0]['name']} in chat: {words!r}")
+    return True
+
+
 def approve(args: dict, conversation: list[dict], project: Project) -> str:
     """Approval by chat or voice (2026-12-14). Same rules as the button, plus: the words must be the user's own,
     from their newest message, so the model can't approve on its own or reuse an old 'yes'."""
@@ -150,18 +167,30 @@ def approve(args: dict, conversation: list[dict], project: Project) -> str:
         return "Not approved: that message was written by the app for a click, not by the user. Ask them."
     if not quotes(words, conversation[-1]["content"]):
         return (f"Not approved: {words!r} is not in the user's newest message. Ask them whether they approve.")
+    if picked_option(conversation):
+        # Real runs 2026-12-20 (aeb82221, baac3509): 'b' to the safety-factor options approved the whole spec.
+        return ("Not approved: the user picked an option from your list, which answers that question; it is not "
+                "an approval. Call the tool that records it (write_spec for spec values) with what that option "
+                "says, then show the result and ask whether they approve.")
+    picked = stage == "cad" and _pick_in_chat(conversation[-1]["content"], project, words)
     if stage == "cad" and (open_ := cad.blocking(project.sections["cad"].get("model", {}))):
         return f"Not approved: {'; '.join(open_)}."
+    judged = None
     if stage == "spec" and (open_ := to_confirm(project.sections["spec"])):
-        return f"Not approved: the user must first confirm {'; '.join(f'{f}: {w}' for f, w in open_.items())}."
-    if _changed_this_turn(project, stage):      # real run 2026-12-14: "yes the fit is okay" set a value AND approved
+        # Real run 2026-12-16 (c0321a44): "looks right go ahead" to the listed values, refused 3 times, because
+        # nothing recorded the yes. The judge reads the meaning; a yes records what a yes can settle.
+        if (judged := means_yes(stage, conversation, project))[0] and _confirm(project, open_, words):
+            open_ = to_confirm(project.sections["spec"])
+        if open_:
+            return f"Not approved: the user must first confirm {'; '.join(f'{f}: {w}' for f, w in open_.items())}."
+    if not picked and _changed_this_turn(project, stage):   # real run 2026-12-14: "yes the fit is okay" set a value AND approved
         return (f"Not approved: the user's newest message was an answer and was just recorded in {stage}. They have "
                 f"not seen the result yet: show it in short and ask whether they approve.")
     if missing := project.missing(stage):        # real run 2026-12-14: 'okay that works' answered a question
         tool = {"config": "write_config", "spec": "write_spec", "cad": "write_cad", "bom": "write_bom"}[stage]
         return (f"Not approved: {stage} still misses {', '.join(missing)}. The user's words answer your question: "
                 f"call {tool} now so their answer is recorded. Don't mention this to the user.")
-    if not (judged := means_yes(stage, conversation, project))[0]:
+    if not (judged := judged or means_yes(stage, conversation, project))[0]:
         return f"Not approved: {judged[1]} Ask plainly: 'Shall I approve the {STAGE_NAMES.get(stage, stage)} and go on?'"
     project.approve(stage, by="user")           # raises if an earlier stage isn't approved
     project.record("user", "state", "approved in chat", f"{stage}: {words!r}")
@@ -172,8 +201,35 @@ def approve(args: dict, conversation: list[dict], project: Project) -> str:
 STAGE_NAMES = {"config": "purpose", "spec": "specification", "cad": "CAD model", "bom": "manufacturing choice"}
 APPROVAL_JUDGE = ("You judge one thing: did the user approve? It counts only if the assistant's message asked them "
                   "to approve or to go on, and the user's reply clearly means yes to THAT. 'no' to 'anything "
-                  "else?', a question ('ok what next?'), or keeping one value ('keep it') is not an approval of "
-                  "the whole stage. First line: YES or NO. Second line: one short reason.")
+                  "else?', a question ('ok what next?'), keeping one value ('keep it'), or choosing one of the "
+                  "offered options (a letter or a value) is not an approval of the whole stage: a choice answers "
+                  "a question (real run 2026-12-20: 'b' to three safety factors was taken as approval). First "
+                  "line: YES or NO. Second line: one short reason.")
+
+
+def _confirm(project: Project, open_: dict, words: str) -> list[str]:
+    """The user said yes to values shown for checking: 'estimated' becomes 'accepted' with their words (the
+    schema's own meaning of 'accepted'). What a yes can't settle (holes bigger than the size limit) stays open."""
+    done = []
+    for field in open_:
+        value = project.sections["spec"].get(field) or {}
+        if value.get("status") == "estimated":
+            project.set("spec", field, {**value, "status": "accepted", "evidence": words[:EVIDENCE_MAX]},
+                        by="code", why=f"the user confirmed it in chat: {words!r}")
+            done.append(field)
+    return done
+
+
+# The app's own option format (core/levels.py: 'a) <value>; b) <value>'), so a code check, not a word list.
+OPTIONS = re.compile(r"(^|\s)a\)\s.*\sb\)\s", re.S)
+LETTER = re.compile(r"\s*(\d+\s*[:.)-]?\s*)?[a-e]\s*[).]?\s*([,;]\s*(\d+\s*[:.)-]?\s*)?[a-e]\s*[).]?\s*)*", re.I)
+
+
+def picked_option(conversation: list[dict]) -> bool:
+    """The user's newest message is only option letters ('b', '1b, 2a') and the assistant's last message
+    offered lettered options: that answers the options, it never approves a stage."""
+    asked = next((m["content"] for m in reversed(conversation[:-1]) if m["role"] == "assistant"), "")
+    return bool(OPTIONS.search(asked) and LETTER.fullmatch(conversation[-1]["content"].strip()))
 
 
 def means_yes(stage: str, conversation: list[dict], project: Project) -> tuple[bool, str]:
@@ -245,7 +301,8 @@ def design_status(project: Project) -> str:
                      else "Spec: not started yet. Call write_spec with what the user said.")
         return "\n".join(lines)
     # A field the spec doesn't have yet (added to the form after this session started) counts as missing.
-    todo = [name for name in Spec.model_fields if spec.get(name, {}).get("status", "missing") == "missing"]
+    todo = [name for name in Spec.model_fields if spec.get(name, {}).get("status", "missing") == "missing"
+            and name not in NOT_NEEDED["spec"]]          # a missing size limit or finish is never asked for
     confirm = to_confirm(spec)          # the same rule that hides the app's approve button
     lines.append(f"Spec: {project.status['spec']}. "
                  + (f"Still missing: {', '.join(todo)}. " if todo else "Nothing missing. ")
@@ -285,8 +342,10 @@ def cad_status(project: Project) -> str:
     if project.status["cad"] == "approved":
         return "CAD: approved."
     if model.get("pick"):
-        return ("CAD: concepts built. Ask the user to pick one in the left panel by how it looks, or to say what "
-                "they want different (then call write_cad with mode 'concepts').")
+        return ("CAD: concepts built. Ask the user to pick one by how it looks: in the left panel, or by naming it "
+                "here ('Concept 2'), and whether they approve it. When they name one and approve, call approve with "
+                "stage 'cad' and their words: code records the pick. To change them, they say what they want "
+                "different (then call write_cad with mode 'concepts').")
     if open_ := cad.blocking(model):
         return f"CAD: can't be approved yet: {'; '.join(open_)}."
     return "CAD: built. Ask the user to check the drawing in the left panel and approve."
@@ -343,19 +402,81 @@ CLAIM = re.compile(r"\b(I have|I've|I)\s+(now\s+)?(updated|changed|increased|dec
 
 
 BUILT = re.compile(r"\b(model|cad|part|it)\b[^.]{0,40}\b(is|has been|was)\s+(now\s+|\w+ly\s+)?(built|ready|created)\b", re.I)
-UNCHANGED_NUDGE = ("(Note from the code, not the user:) The tool said nothing changed, but you said it was updated. "
-                   "Tell the user honestly that nothing changed and what is still needed, as the tool's report says.")
+UNCHANGED_NUDGE = ("(Note from the code, not the user:) Your reply does not match what the tools reported: {why} "
+                   "Tell the user honestly only what the tools did and what is still needed, as their reports say.")
+# Real run 2026-12-20: "I understood the wall thickness is set to 1.5 mm" after "nothing changed", and "you chose
+# Countersink" for a question the user never answered. Words vary, so a judge reads the meaning (user rule:
+# reasoning paths, not word lists). Only on turns where a tool ran: that is where a report can be contradicted.
+CLAIM_JUDGE = ("You check one reply of an assistant before the user sees it. Compare it with the user's newest "
+               "message and this turn's tool reports. DISAGREE if the reply says something was set, recorded, "
+               "changed, understood or chosen that the tool reports don't show, or says the user chose or said "
+               "something their message doesn't say. Questions, options to choose from, suggestions and asking the "
+               "user to do something (approve, pick, answer) are fine: they claim nothing. "
+               "Otherwise AGREE. First line: AGREE or DISAGREE. Second line, only with DISAGREE: the reply's false "
+               "sentence, copied word for word in quotes, then why it is false.")
+
+
+CHANGE_JUDGE = ("You judge one thing: does the user's message ask to change, redo or reshape the part (its shape, "
+                "size, faces, blocks, where something goes), even in a few words? Questions about it and approvals are "
+                "not. First line: YES or NO. Second line: one short reason.")
+CHANGE_NUDGE = ("(Note from the code, not the user:) The user's message asks to change the part, and you called no "
+                "tool, so nothing changed. Call write_cad now (mode 'change' if a model is picked, else 'concepts'); "
+                "the composer gets their own words.")
+
+
+def _asks_change(prompt: str, project: Project) -> bool:
+    verdict = ask("auditor", f"The user's message: {prompt}", project, system=CHANGE_JUDGE, caller="orchestrator")
+    return verdict.strip().lstrip("*# ").upper().startswith("YES")
+
+
+def _contradicts(reply: str, prompt: str, results: list[str], project: Project) -> str:
+    """'' if the reply matches the tool reports, else the judge's reason."""
+    # Whole reports (review 2026-12-21: cut at 600 characters, a 3-concept failure lost concept 3, so a true
+    # sentence about it looked invented). Capped only against a runaway.
+    reports = "\n".join(f"- {r[:4000]}" for r in results)
+    verdict = ask("auditor", f"The user's newest message: {prompt}\nTool reports this turn:\n{reports}\n"
+                  f"The reply: {reply}", project, system=CLAIM_JUDGE, caller="orchestrator").strip()
+    if not verdict.lstrip("*# ").upper().startswith("DISAGREE"):
+        return ""
+    # Real run 2026-12-20 (aeb82221): 2 of 3 flags were wrong (a list of options; the code's own 'the spec is fine').
+    # A flag counts only with a quote that is really in the reply and is not a question.
+    quoted = [q for q in re.findall(r'["“]([^"”]{8,})["”]', verdict) if q.strip() in reply and "?" not in q]
+    # Real run 2026-12-21 (dfb255f6, finding 43): "The spec has been written (design version 25)" was flagged: the
+    # tool's own words, reworded. A sentence whose numbers and long words are all in the tool reports retells them.
+    # shortcut: numbers + words of 5+ letters; a claim with no number (e.g. 'now an L-plate') is always judged.
+    told = set(re.findall(r"\w+", reports.lower()))
+    said_nums = set(re.findall(r"\d+(?:\.\d+)?", reports))
+    retells = lambda q: (nums := re.findall(r"\d+(?:\.\d+)?", q)) and set(nums) <= said_nums and \
+        all(w in told for w in re.findall(r"\w{5,}", q.lower()))
+    quoted = [q for q in quoted if not retells(q)]
+    if not quoted:
+        project.record("code", "orchestrator", "claim flag dropped",
+                       "the judge quoted no false sentence of the reply (or only the tool's own words)")
+        return ""
+    return f'"{quoted[0]}": ' + verdict.split(quoted[0], 1)[1].strip(' "”.:-—') + "."
 
 
 def _nudge(reply: str, called: set, project: Project, prompt: str, results: list[str] = ()) -> tuple[str, str] | None:
     """Code's check of an answer with no tool call: (note to the orchestrator, log line), or None."""
     if not called and CLAIM.search(reply):
         return CLAIM_NUDGE, "said it changed something without calling a tool"
-    # Real run 2026-12-16: the tool said "Nothing in the spec changed", the reply "I've updated it to 2.8 mm".
-    if CLAIM.search(reply) and any("Nothing in the spec changed" in r for r in results):
-        return UNCHANGED_NUDGE, "said it updated something the tool did not change"
-    if "write_spec" not in called and _spec_open(project, prompt):
+    # Real runs 2026-12-16/20: the tool said "Nothing in the spec changed", the reply "I've updated it to 2.8 mm"
+    # or "I understood … set to 1.5 mm"; an answer the user never gave was reported as their choice.
+    if results and (why := _contradicts(reply, prompt, results, project)):
+        return UNCHANGED_NUDGE.format(why=why), f"reply contradicts the tool reports: {why}"
+    # Real run 2026-12-16: "I picked the Concept 1 design" (a click) and turns that already ran write_cad or
+    # approve got a useless write_spec (~37 s, "nothing changed") 4 times. A number counts only in the user's
+    # own words, in a turn where no tool ran yet.
+    if not called and not prompt.startswith(APP_SAYS) and _spec_open(project, prompt):
         return NUDGE, "answered without write_spec in the spec stage"
+    # Real run 2026-12-21 (baac3509): "not L yet", "flat together", "left edge" got 3 replies and no tool; the replies
+    # made up tool news ("the tool is having trouble placing the side leg"). The judge reads the meaning.
+    if not called and not prompt.startswith(APP_SAYS) and project.status["spec"] == "approved":
+        if _asks_change(prompt, project):
+            return CHANGE_NUDGE, "the user asked to change the part; no write_cad"
+        if why := _contradicts(reply, prompt, ["(no tool ran this turn: nothing was built, changed or checked)"],
+                               project):
+            return UNCHANGED_NUDGE.format(why=why), f"reply contradicts the tool reports: {why}"
     return None
 
 
@@ -410,6 +531,10 @@ def respond(prompt: str, history: list[dict], project: Project, level: str = DEF
                 # Real run 2026-12-16: nudged once, then it claimed "updated to 25 mm" again with nothing written.
                 project.record("code", "user", "note", "a second claim with nothing changed: told the user")
                 reply += "\n\n(From the code: nothing was changed in this step.)"
+            elif nudged and results and (why := _contradicts(reply, prompt, results, project)):
+                # Real run 2026-12-21 (baac3509): caught once, then "The CAD model is now an L-plate" again, sent as is.
+                project.record("code", "user", "note", f"a second contradicting claim: told the user ({why})")
+                reply += f"\n\n(From the code: this does not match what the tools reported: {why})"
             no_model = not (project.sections.get("cad", {}).get("model") or {}).get("files") \
                 and not project.sections.get("cad", {}).get("concepts")
             if "write_cad" not in called and no_model and (_cad_missing(project) or BUILT.search(reply)):

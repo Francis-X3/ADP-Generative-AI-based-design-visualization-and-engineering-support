@@ -92,3 +92,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert back.path == "part" and back.sections["config"] == {} and back.status["config"] == "draft"
 
 print(f"ok: {len(p.timeline)} changes, {len(p.log)} log entries")
+
+# User 2026-12-16 (as a pair): a size limit nobody named is 'no limit', not something missing; others still are.
+from core.state import Project as P2
+nl = P2(id="no-limit")
+nl.sections["spec"] = {"size_limit": {"value": None, "status": "missing"}, "made_with": {"value": None, "status": "missing"}}
+assert nl.missing("spec") == ["made_with"]
+print("ok: an unnamed size limit means no limit; other missing fields still block approval")

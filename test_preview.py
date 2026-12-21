@@ -15,7 +15,7 @@ bom = lambda m, mat: {"chosen_method": m, "comparison": [{"method": m, "material
                                                            "values": data.properties(mat, m)}]}
 part = {"blocks": [{"name": "wall plate", "kind": "box", "size": [8, 20, 100], "at": [0, 0, 0]},
                    {"name": "arm", "kind": "box", "size": [150, 20, 8], "at": [0, 0, 92]},
-                   {"name": "rib", "kind": "wedge", "size": [60, 60, 4], "at": [8, 8, 92], "legs": "+x,-z"}],
+                   {"name": "rib", "kind": "wedge", "size": [60, 60, 4], "at": [8, 16, 92], "legs": "+x,-z"}],
         "places": [{"interface": "wall side", "block": "wall plate", "face": "-x"},
                    {"interface": "board side", "block": "arm", "face": "+z"}],
         "load_path": ["arm", "wall plate"], "reason": "an L"}

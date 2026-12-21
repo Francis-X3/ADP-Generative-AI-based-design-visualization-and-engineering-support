@@ -19,7 +19,7 @@ bom = lambda m, mat: {"chosen_method": m, "comparison": [{"method": m, "material
 # The shelf bracket as the composer would write it (z up as used).
 part = {"blocks": [{"name": "wall plate", "kind": "box", "size": [8, 20, 100], "at": [0, 0, 0]},
                    {"name": "arm", "kind": "box", "size": [150, 20, 8], "at": [0, 0, 92]},
-                   {"name": "rib", "kind": "wedge", "size": [60, 60, 4], "at": [8, 8, 92], "legs": "+x,-z"}],
+                   {"name": "rib", "kind": "wedge", "size": [60, 60, 4], "at": [8, 16, 92], "legs": "+x,-z"}],
         "places": [{"interface": "wall side", "block": "wall plate", "face": "-x"},
                    {"interface": "board side", "block": "arm", "face": "+z"}],
         "load_path": ["arm", "wall plate"], "reason": "an L: the wall plate is screwed on, the arm holds the board"}
@@ -29,9 +29,33 @@ assert rec["problems"] == [] and rec["size_mm"] == [150, 20, 100], rec["problems
 assert rec["approach"]["up"] == "y" and rec["strength"][0]["ok"]
 
 # Problems go back to the composer with what to change; questions go to the user.
-thin = {**part, "blocks": [dict(part["blocks"][0], size=[2, 20, 100]), *part["blocks"][1:]]}
-assert any("of the allowed stress" in p for p in cad.design(spec, bom("3D printing", "PETG"), thin)["problems"])
+thin = {**part, "blocks": [dict(part["blocks"][0], size=[2, 20, 100]), part["blocks"][1],
+                           dict(part["blocks"][2], at=[2, 16, 92])]}        # the rib stays against the thinner wall
+weak = [p for p in cad.design(spec, bom("3D printing", "PETG"), thin)["problems"] if "of the allowed stress" in p]
+assert weak and all("brace the corner" in p for p in weak), weak       # user 2026-12-21: a brace only when needed
+# Its pair: one block has no corner to brace, so no brace is suggested.
+bar = {"blocks": [{"name": "bar", "kind": "box", "size": [2, 20, 100], "at": [0, 0, 0]}],      # a thin column
+       "places": [{"interface": "wall side", "block": "bar", "face": "-x"},
+                  {"interface": "board side", "block": "bar", "face": "+z"}], "load_path": ["bar"], "reason": "x"}
+said = cad.design(spec, bom("3D printing", "PETG"), bar)["problems"]
+assert any("of the allowed stress" in p for p in said) and not any("brace" in p for p in said), said
 assert "the design load" in cad.design({**spec, "design_load": None}, bom("3D printing", "PETG"), part)["missing"][0]
+# Real run 2026-12-16 (as a pair): a 162.6 g block passed a 40 g limit. The mass limit is checked at the CAD stage.
+grams = rec["mass_g"]
+assert any(f"over the {grams - 1:g} g mass limit" in p for p in
+           cad.design({**spec, "mass_limit": {"value": grams - 1}}, bom("3D printing", "PETG"), part)["problems"])
+assert not any("mass limit" in p for p in
+               cad.design({**spec, "mass_limit": {"value": grams + 1}}, bom("3D printing", "PETG"), part)["problems"])
+# Real run 2026-12-20 (as a pair): 1.4 g over with no amount, so the next try missed. The message names the size
+# that passes, and that size really passes.
+over = cad.design({**spec, "mass_limit": {"value": grams - 1}}, bom("3D printing", "PETG"), part)["problems"]
+said = next(p for p in over if "mass limit" in p)
+import re
+name, axis, size = re.search(r"'(.+?)' [\d.]+ mm thick along (\w) at ([\d.]+) mm", said).groups()
+thinner = {**part, "blocks": [b | {"size": [float(size) if "xyz"[i] == axis else s for i, s in enumerate(b["size"])]}
+                              if b["name"] == name else b for b in part["blocks"]]}
+assert cad.design({**spec, "mass_limit": {"value": grams - 1}}, bom("3D printing", "PETG"), thinner)["mass_g"] <= grams - 1
+print("ok: the mass message names a size that passes:", said.split(": ", 1)[1][:90])
 big = {**spec, "size_limit": {"value": [100, 40, 120]}}            # 150 mm arm: longer than any side
 assert any("over the size limit" in p for p in cad.design(big, bom("3D printing", "PETG"), part)["problems"])
 assert any("must be a list" in p or "blocks" in p for p in cad.design(spec, bom("3D printing", "PETG"), {"blocks": 3})["problems"])

@@ -1,0 +1,7 @@
+kind,name,words,source
+method,3D printing,print fdm 3d,"words that name the method: a whole word, or the word plus a plain ending (printed, milling, machined) (2026-12-16, moved from code)"
+method,milling,mill cnc machin,"as above; 'mill' does not match 'millimetre' (word start, then 'imetre' is no method word... see data.said)"
+method,laser cutting,laser,as above
+finish,powder coating,coat,"a finish, not a way to make the part; 'powder' alone is not enough ('powder bed fusion' is a method)"
+material,EN AW-2007,aluminium aluminum alu metal,"plain 'aluminium' or 'metal' = the lab's milling stock (FlowFactory: all profiles are EN AW-2007)"
+material,Structural Steel,steel,the lab's laser and machining steel (FlowFactory)

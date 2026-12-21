@@ -1,0 +1,12 @@
+Tool / Bit / Fixture,Type / Sub-Category,Specification / Range,Compatible Machine,Primary Application / Function
+End Mills (Schaftfräser),Milling Cutter,Smallest diameter: 2.0 mm,DMG MORI CMX 600 V / DMU 50,"General milling, pocketing, profiling [p.44]"
+Face Mills (Planfräser),Milling Cutter,Standard shop sizes,DMG MORI CMX 600 V / DMU 50,Surface leveling and face milling [p.44]
+Finishing Cutters (Schlichtwerkzeuge),Milling Cutter,Fine finishing geometry,DMG MORI CMX 600 V / DMU 50,Achieving high surface quality  [p.44]
+Deburring Tools (Entgratwerkzeuge),Edge Finishing,Standard deburring profiles,DMG MORI CMX 600 V / DMU 50,Removing sharp burrs post-milling [p.44]
+Chamfering Tools (Anfaswerkzeuge),Edge Finishing,Standard chamfer angles (e.g. 45°),DMG MORI CMX 600 V / DMU 50,Beveling component edges [p.44]
+Twist Drills (Bohrer),Hole Making,Diameter Ø2.8 mm to Ø12.0 mm,DMG MORI CMX 600 V / DMU 50,Drilling clearance & pilot holes [p.44]
+Thread Taps & Thread Cutters (Gewindewerkzeuge),Threading,Thread sizes: M3 to M12,DMG MORI CMX 600 V / DMU 50,Internal thread cutting / tapping [p.44]
+Flat Clamping Jaws (Flache Spannbacken),Workholding / Vise Jaws,Standard vise jaw interface,DMG MORI CMX 600 V / DMU 50,Clamping smooth finished stock [p.44]
+Serrated Clamping Jaws (Verzahnte Spannbacken),Workholding / Vise Jaws,High-grip serrated profile,DMG MORI CMX 600 V / DMU 50,Rigid clamping of raw stock / heavy roughing [p.44]
+3D Printer Nozzles (Hardened Steel),Extruder Nozzles,"Diameters: 0.2 mm, 0.4 mm, 0.6 mm",Bambu Lab X1C & H2D,Printing abrasive & fiber-reinforced filaments [p.43]
+Wagner PEM-X1 Powder Guns,Coating Spray Tool,Manual electrostatic powder gun,Wagner Sprint 2 MPS / ID Booth,Electrostatic powder application [p.43]

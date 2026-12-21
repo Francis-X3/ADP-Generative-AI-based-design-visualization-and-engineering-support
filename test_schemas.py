@@ -23,7 +23,7 @@ good = {
 spec, errors = parse(json.dumps(good))
 assert spec and not errors, errors
 assert check(spec, user) == [], check(spec, user)
-assert missing(spec) == ["connects_to", "load_case", "safety_factor", "interfaces", "mass_limit", "size_limit", "key_dimensions",
+assert missing(spec) == ["connects_to", "load_case", "safety_factor", "interfaces", "finish", "mass_limit", "size_limit", "key_dimensions",
                          "quantity"]
 
 # Form errors: an unknown unit, size with 2 sides, a field left out entirely.
@@ -69,10 +69,12 @@ assert any("['wind'] not in the menu" in e for e in check(step_d, user))
 # 2026-12-14 (user): not universal values are asked, not refused. The number of key dimensions per level is
 # prompt guidance now; large masses or counts and a rule-of-thumb load factor go to to_confirm.
 assert not any("key_dimensions" in e for e in check(step_d, user))
-heavy = {"carried_mass": {"value": 12000, "status": "accepted"}, "quantity": {"value": 3, "status": "given"},
+heavy = {"carried_mass": {"value": 12000, "status": "estimated"}, "quantity": {"value": 3, "status": "given"},
          "safety_factor": {"value": 1.5, "status": "estimated", "evidence": "rule of thumb for static load"}}
 assert set(to_confirm(heavy)) == {"carried_mass", "safety_factor"}
 assert to_confirm({"carried_mass": {"value": 12000, "status": "given"}}) == {}       # the user said it: no question
+# 2026-12-16: 'accepted' = the user said yes to this value when asked (orchestrator._confirm): no second question.
+assert to_confirm({"carried_mass": {"value": 12000, "status": "accepted"}}) == {}
 low = Spec.model_validate(dict(good, safety_factor={"value": 0.8, "status": "given", "evidence": "factor 0.8"}))
 assert any("less than the load" in e for e in check(low))
 
@@ -177,8 +179,9 @@ assert any("none is 'fixed'" in e for e in check(holds([board])))             # 
 assert any("none has role 'load'" in e for e in check(holds([wall])))          # 120 g carried, but where?
 assert any("numbers aren't in the user's words" in e for e in check(holds([wall, board], "given", "on the wall")))
 assert "interfaces" in PATCH_FORM["properties"] and "mounting" not in PATCH_FORM["properties"]
-# Real run 2026-12-14: a large size is asked, not refused (a cap fought the auditor over "4000").
-assert "bigger than any machine" in to_confirm({"size_limit": {"value": [240, 40, 4000], "status": "estimated"}})["size_limit"]
+# A large size is neither refused nor questioned for being big (user 2026-12-16: no fixed size; too big for a
+# machine is cut into parts). The size limit is the user's space, never a machine's.
+assert "size_limit" not in to_confirm({"size_limit": {"value": [240, 40, 4000], "status": "given"}})
 print("ok: interfaces need a fixed side and a load side; looked-up numbers stay 'estimated'")
 
 # Real run 2026-12-16 (session 00a25300): the words were exact but wrapped in a label, 16 rejects in 4 turns.
@@ -274,3 +277,54 @@ assert not any("but it has a value" in e for e in check(spec)) and slips(bad) ==
 ok = json.dumps({"quantity": {"value": 2, "status": "given", "evidence": "user said: 'two of them'"}})
 assert merge({}, ok)[0].quantity.value == 2 and slips(ok) == []
 print("ok: 'missing' with a value is cleared by code; a given value stays")
+
+# Review 2026-12-16 (as a pair): a 3 g load is a small number, not 0 (the CAD asked for it forever); 500 g as before.
+from core.schemas import design_load
+light = design_load({"carried_mass": {"value": 3, "unit": "g"}, "safety_factor": {"value": 1.5}})
+assert light and light["value"] == 0.044, light
+assert design_load({"carried_mass": {"value": 500, "unit": "g"}, "safety_factor": {"value": 2}})["value"] == 9.8
+print("ok: a light load is not rounded to zero")
+
+# Real runs 2026-12-20/21, as a pair: stray brackets around a tolerance go, text with no digit is no tolerance;
+# a real tolerance or fit stays as given.
+from core.schemas import Dimension
+assert [Dimension(name="a", value=1, tolerance=t).tolerance for t in ("':[±0.1 mm]'", "And")] == ["±0.1 mm", ""]
+assert [Dimension(name="a", value=1, tolerance=t).tolerance for t in ("H7", "+0.1/-0")] == ["H7", "+0.1/-0"]
+print("ok: a tolerance is a number or a fit; anything else is dropped")
+
+# Real run 2026-12-21 (baac3509): "camera on the side face" had nowhere to go. Every interface has 'faces' in the
+# form the model fills (required there, '' when not said), and the composer's task carries it.
+from core.schemas import Interface, Spec
+form = json.dumps(Spec.model_json_schema(mode="serialization"))
+assert '"faces"' in form and Interface(name="camera", touches="camera", kind="screw holes", role="load").faces == ""
+from core import composer
+side = {"interfaces": {"value": [{"name": "camera", "touches": "camera", "kind": "screw holes", "role": "load",
+                                  "count": 2, "spacing": 20, "screw": "M4", "faces": "side face, hanging down"},
+                                 {"name": "frame", "touches": "drone frame", "kind": "screw holes", "role": "fixed",
+                                  "count": 4, "spacing": 30, "screw": "M3", "faces": "top"}]},
+        "design_load": {"value": 15.7}, "made_with": {"value": "milled aluminium"}}
+assert "side face, hanging down" in composer.task(side, {}, "", None)
+print("ok: an interface keeps where it faces, in the user's words, up to the composer")
+
+# 2026-12-21 (as a pair): a sentence that no field quotes is found; one that a field quotes (even in part) is not;
+# short replies and questions are skipped.
+from core.schemas import unstored
+said = ("It is milled from aluminium. The camera side hangs down on the left edge. "
+        "I need 4 pieces. b. Is that ok?")
+fields = {"made_with": {"value": "aluminium", "evidence": "It is milled from aluminium."},
+          "quantity": {"value": 4, "evidence": "I need 4 pieces"}}
+assert unstored(said, [fields]) == ["The camera side hangs down on the left edge."], unstored(said, [fields])
+fields["interfaces"] = {"value": [], "evidence": "The camera side hangs down on the left edge"}
+assert unstored(said, [fields]) == []
+print("ok: the user's sentences that no field stores are found")
+
+# 2026-12-21 (as a pair): a threaded M2 is outside the lab's taps (M3 to M12) and is asked about in the spec;
+# a threaded M4, or a plain M2 through hole, passes.
+side = lambda screw, threaded: dict(good, interfaces={"status": "estimated", "evidence": "two M4 holes, 20 mm apart",
+    "value": [{"name": "frame", "touches": "frame", "kind": "screw holes", "role": "fixed", "count": 2, "spacing": 20,
+               "screw": screw, "threaded": threaded},
+              {"name": "camera", "touches": "camera", "kind": "contact face", "role": "load"}]})
+taps = [e for e in check(Spec.model_validate(side("M2", True))) if "lab's taps" in e]
+assert taps and "M3 to M12" in taps[0], taps
+assert not [e for s in (side("M4", True), side("M2", False)) for e in check(Spec.model_validate(s)) if "lab's taps" in e]
+print("ok: a thread the lab can't tap is asked about in the spec")

@@ -21,7 +21,9 @@ pip install -r requirements.txt
 **Every time after that:**
 
 1. Start the app on WS2: `bash deploy/start_app.sh`
-2. On your laptop, open a second window and connect: `ssh -N -L 8502:127.0.0.1:8502 WS2`. It will look like it is stuck. That is fine, just leave it open.
+2. On your laptop, open a second window and connect with your own PTW username (for example `Y.Akinci`):
+   `ssh -N -L 8502:127.0.0.1:8502 <your-username>@cip-workstation02.ptw.maschinenbau.tu-darmstadt.de`
+   It will look like it is stuck. That is fine, just leave it open. (If you started the app on another port, e.g. `bash deploy/start_app.sh 8503`, use `8503:127.0.0.1:8503` and open http://localhost:8503.)
 3. Open http://localhost:8502 in your browser.
 
 **When you are finished**, please free the graphics card for the others on WS2:

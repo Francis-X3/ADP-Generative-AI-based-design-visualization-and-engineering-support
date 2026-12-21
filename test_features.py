@@ -30,3 +30,8 @@ _, todo = features({"interfaces": {"value": [{"name": "base", "touches": "frame"
 assert todo == ["base: the screw size or hole diameter", "base: the distance between the holes"]
 assert "where the part touches other things" in features({}, "milling")[1][0]   # a plain question, not a field name
 print("ok: interfaces become holes, bores and pads per method; anything unknown becomes a question")
+
+# Review 2026-12-16 (as pairs): 'M2.5x6' is M2.5 (it was read as M2), 'M3x8' gets the ISO hole (it got 3.5).
+from core.features import clearance
+assert clearance("M2.5x6")[0] == 2.9 and clearance("M3x8")[0] == 3.4 and clearance("M4")[0] == 4.5
+print("ok: metric screw names with a length are read right")

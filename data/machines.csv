@@ -1,10 +1,12 @@
-machine,process,x_mm,y_mm,z_mm,source,confirmed
-Bambu Lab X1C,3D printing,256,256,256,Manufacturer spec (build volume),no
-Bambu Lab H2D,3D printing,325,320,325,Manufacturer spec (single-nozzle build volume) - check exact model,no
-DMG MORI CMX 600 V,milling,600,560,510,Published spec of the standard machine (travel X/Y/Z),no
-DMU 50,milling,500,450,400,Published spec (travel X/Y/Z) - generation of the PTW machine unknown,no
-MEBAeco 335 DGA-1000,sawing,,,,Band saw for cutting stock to length - no fit check,no
-skyCUBE p class (3 kW Fiber Laser),laser cutting,1250,1250,150,FlowFactory materials sheet (sheet max 1250 x 1250 x 150 mm),no
-Wagner ID Booth,powder coating,,,,Coating booth - size unknown,no
-Wagner Sprint 2 MPS,powder coating,,,,Coating gun - size unknown,no
-HeatEvent Ovens,powder coating,,,,Curing oven - size unknown,no
+machine,process,x_mm,y_mm,z_mm,stage,does,after,precision_mm,not_for,source,confirmed
+Bambu Lab X1C,3D printing,256,256,256,make,print the part,,,,"FlowFactory machines sheet p. 43 (build volume); in the machBAR, booked with the machBAR team",yes
+Bambu Lab H2D,3D printing,350,320,325,make,print the part,,,,"FlowFactory machines sheet p. 43 (build volume); in the machBAR, booked with the machBAR team",yes
+DMG MORI CMX 600 V,milling,600,560,510,make,mill the part,,0.01,Inconel; fiber-reinforced; wood,"FlowFactory machines sheet p. 42-44 (travel X/Y/Z; 3-axis, vertical)",yes
+DMU 50,milling,650,520,475,make,mill the part,,0.01,Inconel; fiber-reinforced; wood,"FlowFactory machines sheet p. 42-44 (travel X/Y/Z; 5-axis, B-axis -35 to +110 deg)",yes
+MEBAeco 335 DGA-1000,sawing,500,335,,prepare,saw the stock to length,,,,"FlowFactory machines sheet p. 41-42 (cross-section 500 x 335 mm at 90 deg, smaller at miter angles; 80 mm remnant)",yes
+skyCUBE p class (3 kW Fiber Laser),laser cutting,1250,1250,150,make,laser-cut the part,,0.1,tube; profile,"FlowFactory machines sheet p. 42 (working area; no rotary axis, so no tube or profile cutting)",yes
+MAFAC KEA,cleaning,600,400,288,clean,wash and dry the parts (chips and coolant),milling,,,"FlowFactory machines sheet p. 42 (basket size; prepares parts for post-processing and assembly)",yes
+Wagner ID Booth,powder coating,1900,1500,2250,finish,spray the powder coat,,,,"FlowFactory machines sheet p. 42-43 (booth dimensions)",yes
+Wagner Sprint 2 MPS,powder coating,,,,finish,spray the powder coat,,,,"FlowFactory machines sheet p. 42-43 (PEM-X1 hand guns: no size)",yes
+HeatEvent Ovens,powder coating,600,900,600,finish,cure the coating,,,,"FlowFactory machines sheet p. 43 (Vötsch HeatEvent 60/90; the 60/60 is 600 x 600 x 600)",yes
+ZEISS DuraMax 5/5/5,measuring,500,500,500,check,measure the toleranced sizes,,,,"FlowFactory machines sheet p. 42 (measuring volume; tactile CMM)",yes

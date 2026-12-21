@@ -40,6 +40,8 @@ AGENTS = {
     # concepts = 10+ min. Most of the old 17-of-22 failures were a spec no shape could meet (now asked in the
     # spec stage) and slips code now repairs. It still plans in writing: 'doubts' and 'reason' come first.
     "part_composer":   {"model": "qwen3:32b",   "think": False},
+    "process_planner": {"model": "qwen3:32b",   "think": False,   # extra plan steps from the user's words
+                        "max_tokens": 800},       # (2026-12-21): at most 6 short steps
     "image_reader":    {"model": "qwen3-vl:8b", "think": None},   # turns photos/sketches into text
     "auditor":         {"model": "gemma3:12b",  "think": None},   # can also see images
 }

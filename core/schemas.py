@@ -20,7 +20,6 @@ from core import data
 # tell the user's own requirements from suggestions nobody really decided (those can be relaxed).
 Status = Literal["given", "accepted", "estimated", "missing"]
 
-SIZE_MAX_MM = 1250      # largest work size in FlowFactory (laser sheet 1250 x 1250 mm)
 TEXT_MAX, EVIDENCE_MAX = 200, 400   # characters; caps a runaway answer (see Text)
 # Not universal, so not refusals (2026-12-14): above these the user is asked to confirm (to_confirm).
 UNUSUAL = {"carried_mass": 5000, "mass_limit": 5000, "quantity": 1000}
@@ -94,10 +93,18 @@ class Cases(Text):
 
 class Dimension(BaseModel):
     model_config = ConfigDict(json_schema_serialization_defaults_required=True)
-    name: str = Field(max_length=60, description="what is measured, e.g. 'hole spacing', 'tube bore', 'wall thickness'")
+    name: str = Field(max_length=60, description="what is measured, e.g. 'hole spacing', 'tube bore', 'outer width'")
     value: float
     unit: Literal["mm"] = "mm"
     tolerance: str = Field("", max_length=30, description="only if the user gave one, e.g. 'H7' or '+0.1/-0'; else empty")
+
+    @model_validator(mode="after")
+    def _tolerance(self):
+        # Real runs 2026-12-20/21: "':[±0.1 mm]'" and "And" were stored. A tolerance is a number or a fit (H7):
+        # stray brackets go, and text with no digit is no tolerance.
+        t = self.tolerance.strip(" :[]'\"")
+        self.tolerance = t if any(c.isdigit() for c in t) else ""
+        return self
 
 
 class Dims(Text):
@@ -117,8 +124,10 @@ class Interface(BaseModel):
     holes or bore go), FEA (role: which faces are held, where the load enters) and manufacturing (hole sizes)."""
     model_config = ConfigDict(json_schema_serialization_defaults_required=True)
     name: str = Field(max_length=60, description="which side of the part, e.g. 'wall side', 'shelf side', 'clamp'")
-    touches: str = Field(max_length=80, description="what it touches there, e.g. 'brick wall', 'wood board', "
-                                                    "'22 mm handlebar', 'phone back'")
+    # Real run 2026-12-21 (baac3509): touches 'screws' for the drone frame side.
+    touches: str = Field(max_length=80, description="the object on the other side, e.g. 'brick wall', 'wood board', "
+                                                    "'22 mm handlebar', 'phone back'. Never the screws or bolts "
+                                                    "that fasten it: those go in 'screw'")
     kind: Literal["screw holes", "bore", "contact face"] = Field(
         description="screw holes: fastened with screws or bolts; bore: wraps around a tube or pin; "
                     "contact face: only rests against it or holds it")
@@ -128,6 +137,13 @@ class Interface(BaseModel):
     diameter: float | None = Field(None, description="mm: the hole or bore diameter; null if unknown")
     spacing: float | None = Field(None, description="mm: distance between hole centres; null if one hole or unknown")
     screw: str | None = Field(None, max_length=40, description="e.g. 'M4', 'wood screw 4 x 30'; null if none")
+    # Real run 2026-12-21 (baac3509): "threaded M4" was lost on the way to the CAD.
+    # Real run 2026-12-21 (baac3509): "camera on the side face" had no field, so an L could not be told from a plate.
+    faces: str = Field("", max_length=60, description="where this side sits or which way it faces, in the user's "
+                                                       "words, e.g. 'underside', 'side face', 'hanging down'; '' if "
+                                                       "they didn't say")
+    threaded: bool = Field(False, description="true only if the user says these holes are threaded or tapped (the "
+                                              "screw turns into this part); false: the screw passes through")
 
     @model_validator(mode="after")
     def _zero(self):                # a 0 is the model's placeholder for unknown, never a real hole (see _unknown)
@@ -151,6 +167,7 @@ class Interfaces(Text):
 
 class Spec(BaseModel):
     """What the part must do. Nothing about how it is made in detail: that is the BOM's job."""
+    model_config = ConfigDict(json_schema_serialization_defaults_required=True)   # 'finish' has a default
     part_type: Text = Field(description="the specific kind of part, e.g. phone holder, shelf bracket, "
                                         "camera mount, motor mount. Never just 'mount'.")
     connects_to: Text = Field(description="what it attaches to and how, e.g. '22 mm bike handlebar, clamp', "
@@ -169,16 +186,28 @@ class Spec(BaseModel):
                                                "(how it is held) and one 'load' (where the weight comes in). Hole "
                                                "patterns from the user or the mounting patterns list; 'estimated' "
                                                "until the user states ('given') or confirms ('accepted') them")
-    made_with: Text = Field(description="manufacturing method and/or material the user wants, e.g. '3D print, "
-                                        "PETG', or 'any method' if the user wants all methods compared")
+    # Real run 2026-12-20: "milled from aluminium" was stored as 'aluminium' and the finish was lost.
+    made_with: Text = Field(description="manufacturing method and material in the user's words, keeping the "
+                                        "method word, e.g. 'milled aluminium', '3D print, PETG', or 'any method' "
+                                        "if the user wants all methods compared. A finish goes in 'finish'")
+    finish: Text = Field(default_factory=Text, description="surface finish or coating ONLY if the user names one, in their words, e.g. "
+                                     "'powder coated black', 'anodised'. Not named: 'missing' (none); do not ask "
+                                     "for it")
     carried_mass: Mass = Field(description="mass ONE piece carries, in grams. If several identical pieces share "
                                            "one load (2 brackets under a shelf board, 4 table legs): the total "
                                            "divided by their number")
     mass_limit: Mass = Field(description="largest allowed mass of ONE finished part itself (not what it holds), "
                                          "in grams. If the user only says 'as light as possible', suggest a number")
-    size_limit: Size = Field(description="largest allowed size: length, width, height in mm")
+    # 2026-12-16 (user): the space the user names (e.g. the gap under a drone), never a machine's bed. Not named
+    # = no limit: leave it 'missing' and don't ask. A part too big for a machine is cut into parts instead.
+    size_limit: Size = Field(description="the space the part must fit in, ONLY if the user names one: length, "
+                                         "width, height in mm. Never a machine's size. Not named: 'missing' (no "
+                                         "limit); do not ask for it")
+    # Not wall thickness (real run 2026-12-20: asked, answered, lost): the CAD sizes walls from the strength check.
     key_dimensions: Dims = Field(description="the few measures the part must hit, e.g. hole spacing, tube bore, "
-                                             "wall thickness, in mm; how many depends on the user's level")
+                                             "an outer size, in mm; how many depends on the user's level. Never a "
+                                             "wall thickness: the CAD sizes walls from the load. Never the size "
+                                             "limit's sides: that is a maximum, not a size to hit")
     quantity: Count = Field(description="how many pieces")
 
 
@@ -261,6 +290,17 @@ def _bare(piece: str) -> str:
 # 2026-12-16 (session 00a25300): the words were exact, the label wasn't, 16 rejects in 4 turns. Only the label
 # goes: the words after it are still checked one by one, so an invented quote still fails.
 LABEL = re.compile(r"^\s*(?:the\s+)?user(?:\s+(?:said|says|wrote|writes))?\s*(?::\s*|(?=[\"'‘“]))", re.I)
+
+
+def unstored(user_text: str, sections: list[dict]) -> list[str]:
+    """The user's sentences that no field quotes (2026-12-21: wall thickness, 'milled', 'threaded', 'deburred',
+    'side face' were each said, had no field, and vanished unnoticed). Every value quotes the user's exact words,
+    so this is a check on the app's own format, not on product words. Short replies and questions are skipped."""
+    said = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", user_text) if s.strip()]
+    pieces = [_bare(p) for sec in sections for v in sec.values() if isinstance(v, dict)
+              for p in QUOTE_PIECES.split(LABEL.sub("", str(v.get("evidence") or ""), count=1)) if len(_bare(p)) > 3]
+    return [s for s in said if len(s.split()) >= 4 and "?" not in s and not any(p in _bare(s) or _bare(s) in p
+                                                                                 for p in pieces)]
 
 
 def quotes(evidence: str, user_text: str) -> bool:
@@ -397,6 +437,15 @@ def check(spec: Spec, user_text: str = "", changed: set[str] | None = None) -> l
         errors.append(f"size_limit: every side must be more than 0 mm, got {s.value}")
     if q.value is not None and q.value < 1:
         errors.append(f"quantity: {q.value} must be 1 or more")
+    # 2026-12-21: the lab's tooling sheet has taps M3 to M12. A thread it can't cut is asked about now, in the spec,
+    # not found later by a CAD that can't change the screw.
+    taps = data.tool("Thread Taps")
+    for i in sides if new("interfaces") and taps and taps["sizes"] else []:
+        m = re.search(r"\bM(\d+(?:\.\d)?)(?![\d.])", i.screw or "")
+        if i.threaded and m and not min(taps["sizes"]) <= float(m[1]) <= max(taps["sizes"]):
+            errors.append(f"interfaces: {i.name} wants a threaded M{m[1]}; the lab's taps are M{min(taps['sizes']):g} "
+                          f"to M{max(taps['sizes']):g} (lab tooling sheet): ask the user for a thread in that range, "
+                          "or a through hole with a nut")
     return errors
 
 
@@ -416,12 +465,8 @@ def to_confirm(spec: dict) -> dict[str, str]:
     if get("safety_factor").get("status") == "estimated":
         ask["safety_factor"] = (f"load factor {get('safety_factor')['value']:g} x is a rule of thumb "
                                 f"({get('safety_factor')['evidence']}); the CAD adds a safety margin on top")
-    sides = [x for x in get("size_limit").get("value") or [] if isinstance(x, (int, float))]
-    if sides and max(sides) > SIZE_MAX_MM and get("size_limit").get("status") != "given":   # as UNUSUAL below
-        ask["size_limit"] = (f"{max(sides):g} mm is bigger than any machine in the lab ({SIZE_MAX_MM} mm): "
-                             "ask them whether it is right")
     for f, high in UNUSUAL.items():
-        if isinstance(v := get(f).get("value"), (int, float)) and v > high and get(f).get("status") != "given":
+        if isinstance(v := get(f).get("value"), (int, float)) and v > high and get(f).get("status") not in ("given", "accepted"):
             ask[f] = f"{v:g} is unusually large for a lab part: ask them whether it is right"
     if clash := face_conflicts(spec):
         ask["size_limit"] = "; ".join(clash)
@@ -468,6 +513,7 @@ def design_load(spec: dict) -> dict | None:
     mass, factor = spec.get("carried_mass", {}).get("value"), spec.get("safety_factor", {})
     if not mass or not factor.get("value"):
         return None
-    newton = round(mass / 1000 * 9.81 * factor["value"], 1)
+    newton = mass / 1000 * 9.81 * factor["value"]
+    newton = round(newton, 1 if newton >= 1 else 3)     # 3 g x 1.5 was 0.0 N at 1 decimal (2026-12-16)
     return {"value": newton, "unit": "N", "status": "estimated",
             "evidence": f"code: {mass:g} g x 9.81 m/s2 x {factor['value']:g} (load factor, {factor.get('status')})"}

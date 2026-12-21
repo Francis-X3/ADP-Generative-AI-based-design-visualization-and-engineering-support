@@ -24,7 +24,12 @@ AUDITOR = (
     "Disagree only about real problems: wrong facts, something the task asks for is missing, "
     "or a value that the input does not support. The user's own choices win: never object to a method, "
     "material or name the user chose, never shorten or rename what they called something, and never argue "
-    "about wording alone."
+    "about wording alone. "
+    # Real runs 2026-12-16: it took the assistant's 'The bracket must…' as the user's request and pushed an honest
+    # all-'missing' spec into an invented value; it wanted dimensions from sketches that had none.
+    "Only the user's own messages state facts; the assistant's words are only suggestions. A field the user "
+    "never stated is rightly 'missing' (or 'estimated' with its working): never object to that, and never ask "
+    "for a value nobody gave."
 )
 
 # Real run 2026-12-16: the user said "Made by 3D printing"; Gemma wanted composite arms and aluminium mounts,

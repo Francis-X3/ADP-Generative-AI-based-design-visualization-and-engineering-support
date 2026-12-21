@@ -8,6 +8,7 @@ Who does what (user: no hardcoded shapes):
 """
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 from pydantic import ValidationError
 
@@ -32,7 +33,7 @@ def inputs(spec: dict, bom: dict) -> tuple[dict, list[dict]]:
     if not values:      # a material without data: the lab adds it to data/reference.csv, the user can't answer it
         missing.append(f"(for the lab, not the user) data/reference.csv has no stiffness and strength for "
                        f"{row.get('material', 'this material')}")
-    if not load:
+    if load is None:
         missing.append("the design load (the carried mass and the load factor)")
     missing += conflicts(spec, made)
     return {"process": process, "material": row.get("material"), "values": values, "load_n": load,
@@ -75,18 +76,47 @@ def design(spec: dict, bom: dict, part: dict) -> dict:
             any(s > l + 0.05 for s, l in zip(sorted(shape.size_mm), sorted(limit))):
         problems.append(f"{' x '.join(f'{s:g}' for s in shape.size_mm)} mm is over the size limit "
                         f"{' x '.join(f'{v:g}' for v in limit)} mm")
-    rows = strength.check(measure.sections(p, made), record["load_n"], allowed(record), record["values"]["E_mpa"])
+    rows = strength.check(measure.sections(p, made), record["load_n"], allowed(record), record["values"]["E_mpa"],
+                          margin(record))
+    # User 2026-12-21: braces are not in the first concepts; a part of several blocks hears of one only here.
+    brace = (", or brace the corner where it meets the next block (a wedge with its two leg faces flat on both)"
+             if len(p.blocks) > 1 else "")
     problems += [f"{r['section']} uses {r['uses']:.0%} of the allowed stress (strength / safety margin "
-                 f"{margin(record):g}): make it thicker or wider there" for r in rows if not r["ok"]]
+                 f"{margin(record):g}; {r['how']}): make it thicker or wider there{brace}" for r in rows if not r["ok"]]
+    # Review 2026-12-16: a beam sagging 74 mm on 200 mm passed. The limit is the method's (method_rules.csv).
+    sag = data.rules(process)["max_sag_ratio"]
+    problems += [f"{r['section']} sags {r['sag_mm']:g} mm, more than {sag:.0%} of its {r['lever_mm']:g} mm lever: "
+                 "make it stiffer (thicker in the bending direction)" for r in rows
+                 if r["sag_mm"] > sag * r["lever_mm"] + 0.05]
     volume = blocks.volume(p)              # mass: the aerospace number (2026-12-16), shown on every concept
+    mass = data.mass(volume, record["material"] or "")
+    # Real run 2026-12-16 (c0321a44): a solid 162.6 g block passed a 40 g limit, and the chat called it "within".
+    # Checked here, while the shape can still change, not first on the manufacturing page.
+    if mass and (cap := (spec.get("mass_limit") or {}).get("value")) and mass > cap:
+        problems.append(f"about {mass:g} g from the blocks, over the {cap:g} g mass limit: {_lighter(p, mass, cap)}")
     return record | {"size_mm": list(shape.size_mm), "approach": how, "facts": facts, "strength": rows,
-                     "volume_cm3": volume, "mass_g": data.mass(volume, record["material"] or ""), "problems": problems}
+                     "volume_cm3": volume, "mass_g": mass, "problems": problems}
 
 
 def margin(record: dict) -> float:
     """The safety margin on top of the load factor (user 2026-12-16: 2, as decided for stage 3). It covers what
     the hand formula and the unverified material values miss. Per method in data/method_rules.csv."""
     return data.rules(record["process"])["margin"]
+
+
+def _lighter(part, mass: float, cap: float) -> str:
+    """How much less material passes, by geometry (real run 2026-12-20: 'use less material' gave no amount and
+    the 3rd try missed by 1.4 g). Names the heaviest block's thinnest side at the size that would pass."""
+    cut = (mass - cap) / mass
+    text = f"{cut:.1%} less material passes"
+    heaviest = max(part.blocks, key=lambda b: blocks.volume(SimpleNamespace(blocks=[b])))
+    share = blocks.volume(SimpleNamespace(blocks=[heaviest])) / blocks.volume(part)
+    if heaviest.kind != "cylinder" and share > cut:     # that block alone can shed it
+        axis = min(range(3), key=lambda i: heaviest.size[i])
+        t = heaviest.size[axis]
+        text += (f", e.g. '{heaviest.name}' {t:g} mm thick along {'xyz'[axis]} at "
+                 f"{math.floor(t * (1 - cut / share) * 10) / 10:g} mm (if the strength still passes)")
+    return text + "; or fewer or smaller blocks, open shapes instead of solid ones"
 
 
 def allowed(record: dict) -> float:

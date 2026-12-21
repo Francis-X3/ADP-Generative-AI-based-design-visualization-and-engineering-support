@@ -3,16 +3,22 @@ import io
 import json
 import urllib.request
 
-from core.orchestrator import MAX_STEPS, respond
+from core.orchestrator import CHANGE_JUDGE, CLAIM_JUDGE, MAX_STEPS, respond
 from core.schemas import Spec
 from core.state import Project
 
-sent, replies = [], []        # what we sent; canned (model, message) answers in call order
+sent, replies, claims = [], [], []   # what we sent; canned (model, message) answers in call order; claim checks
 
 
 def fake_urlopen(request, timeout):
     body = json.loads(request.data)
     sent.append(body)
+    system = next((m["content"] for m in body["messages"] if m["role"] == "system"), "")
+    if system == CHANGE_JUDGE and not (replies and replies[0][0] == GEMMA):
+        return io.BytesIO(json.dumps({"message": {"role": "assistant", "content": "NO\nno change asked"}}).encode())
+    if system == CLAIM_JUDGE and not (replies and replies[0][0] == GEMMA):
+        claims.append(body["messages"][-1]["content"])      # the claim judge agrees unless a test scripts it
+        return io.BytesIO(json.dumps({"message": {"role": "assistant", "content": "AGREE\nmatches"}}).encode())
     expected, message = replies.pop(0)
     assert body["model"] == expected, f"expected {expected}, got {body['model']}"
     return io.BytesIO(json.dumps({"message": {"role": "assistant", "content": "", **message}}).encode())
@@ -34,7 +40,7 @@ reply = respond("I need a mount for my GoPro", [], p)
 assert not replies and reply.startswith("What does it attach to")
 assert p.sections["spec"]["part_type"]["value"] == "camera mount"
 assert "tools" in sent[0] and "Way in: not decided" in sent[0]["messages"][0]["content"]
-last = sent[-1]["messages"]                                      # orchestrator's 2nd call sees:
+last = [b for b in sent if "tools" in b][-1]["messages"]          # orchestrator's 2nd call sees:
 assert last[-1]["role"] == "tool" and "Still missing" in last[-1]["content"]   # the tool's report
 assert "Still missing: connects_to" in last[0]["content"]                     # and the updated status
 assert [e.action for e in p.log if e.action in ("tool_call", "tool_result", "agree")] == \
@@ -111,7 +117,9 @@ a.sections["spec"] = {n: {"value": "x", "status": "given"} for n in Spec.model_f
 a.sections["spec"]["interfaces"] = {"value": [{"name": "clamp", "touches": "22 mm handlebar", "kind": "bore", "role": "fixed", "diameter": 22}], "status": "estimated"}
 said = [{"role": "user", "content": "Yes that all looks right to me, go ahead with it."}]
 run = lambda **args: orchestrator.run_tool("approve", args, said, a)
+replies += [(GEMMA, {"content": "NO\nthey ask about the bore first"})]      # not a yes: nothing recorded
 assert "must first confirm interfaces" in run(stage="spec", user_words="looks right to me")
+assert a.sections["spec"]["interfaces"]["status"] == "estimated"
 a.sections["spec"]["interfaces"]["status"] = "given"
 assert "not in the user's newest message" in run(stage="spec", user_words="I approve the spec")   # invented
 assert "stage 'config', 'spec', 'bom' or 'cad'" in run(stage="tree", user_words="go ahead")
@@ -121,6 +129,20 @@ assert "Call write_cad now" in run(stage="spec", user_words="that all looks righ
 assert a.status["spec"] == "approved" and any(e.action == "approved in chat" for e in a.log)
 assert "call write_bom now" in run(stage="bom", user_words="go ahead")    # BOM empty: record the answer first
 print("ok: approval by chat checks the user's words, the interfaces rule and missing fields")
+
+# 8b. Real run 2026-12-16 (c0321a44): "looks right go ahead" to the listed values was refused 3 times, because
+# nothing recorded the yes. Now a yes (judged by meaning) records them as accepted, with the user's words.
+y = Project(id="confirm", path="part")
+y.status.update(config="approved", tree="approved")
+y.sections["spec"] = {n: {"value": "x", "status": "given"} for n in Spec.model_fields}
+y.sections["spec"]["interfaces"] = {"value": [{"name": "clamp", "touches": "22 mm handlebar", "kind": "bore", "role": "fixed", "diameter": 22}], "status": "estimated"}
+said = [{"role": "assistant", "content": "Please check: clamp, 22 mm bore. Shall I approve the spec?"},
+        {"role": "user", "content": "looks right go ahead"}]
+replies += [(GEMMA, {"content": "YES\nthey confirm the values and approve"})]
+assert "Call write_cad now" in orchestrator.run_tool("approve", {"stage": "spec", "user_words": "looks right go ahead"}, said, y)
+assert y.sections["spec"]["interfaces"]["status"] == "accepted" and y.sections["spec"]["interfaces"]["evidence"] == "looks right go ahead"
+assert y.status["spec"] == "approved" and not replies                    # one judge call, not two
+print("ok: a yes to the listed values records them as accepted and approves")
 
 # 9. Real run 2026-12-14: in the spec stage the orchestrator said "I'll record that" 4 times and never called
 #    write_spec, so the answers were lost. Code now reminds it once per turn; then it records them.
@@ -204,10 +226,55 @@ orchestrator.RUN["write_spec"] = lambda args, conversation, project, level: (
 u = Project(id="unchanged", path="part")
 u.status.update(config="approved", tree="approved")
 replies += [(QWEN, call_spec), (QWEN, {"content": "I've updated it to use 2.8 mm."}),
+            (GEMMA, {"content": 'DISAGREE\n"I\'ve updated it to use 2.8 mm." The tool says nothing changed.'}),
             (QWEN, {"content": "Nothing changed: which hole size do you want?"})]
 assert respond("a smaller one if possible", [], u).startswith("Nothing changed") and not replies
-assert any(e.detail == "said it updated something the tool did not change" for e in u.log)
-print("ok: 'updated' after a tool that changed nothing is caught")
+assert any(e.detail.startswith("reply contradicts the tool reports") for e in u.log)
+# Real run 2026-12-20, in other words: "I understood … set to 1.5 mm", "you chose Countersink". The judge reads
+# the meaning, so no word list. Its pair: an honest reply passes and goes to the user unchanged.
+replies += [(QWEN, call_spec), (QWEN, {"content": "I understood the hole type is set to Countersink."}),
+            (GEMMA, {"content": 'DISAGREE\n"the hole type is set to Countersink" The user never chose a hole type.'}),
+            (QWEN, {"content": "Which hole type do you want?"})]
+assert respond("b", [], u) == "Which hole type do you want?" and not replies
+assert any("never chose a hole type" in e.detail for e in u.log)
+replies += [(QWEN, call_spec), (QWEN, {"content": "Nothing changed. Which size?"}),
+            (GEMMA, {"content": "AGREE\nIt says what the tool said."})]
+assert respond("b", [], u) == "Nothing changed. Which size?" and not replies
+# Real run 2026-12-21 (baac3509), as a pair: the same false claim after the nudge reaches the user only with the
+# code's note on it (above: a corrected reply after the nudge goes out unchanged).
+lie = {"content": "The model is now an L-plate."}
+no = {"content": 'DISAGREE\n"The model is now an L-plate." The tool built a flat plate.'}
+replies += [(QWEN, call_spec), (QWEN, lie), (GEMMA, no), (QWEN, lie), (GEMMA, no)]
+said = respond("i need an L", [], u)
+assert said.startswith("The model is now an L-plate.") and "(From the code: this does not match" in said, said
+assert not replies
+# Real run 2026-12-21 (dfb255f6, finding 43), the other half: a flag on the tool's own words is dropped by code, and
+# the reply goes out unchanged (the lie above, not in any tool report, is still caught).
+echo = {"content": "The spec was written (design version 37). Which size?"}
+replies += [(QWEN, call_spec), (QWEN, echo),
+            (GEMMA, {"content": 'DISAGREE\n"The spec was written (design version 37)" Nothing shows it was written.'})]
+assert respond("b", [], u) == echo["content"] and not replies, "tool's own words flagged"
+assert any("only the tool's own words" in e.detail for e in u.log)
+# Real run 2026-12-20 (aeb82221): a list of options was flagged. A flag without a quote that is in the reply, or
+# one that quotes a question, is dropped: the reply goes to the user unchanged, no extra round.
+for flag in ("DISAGREE\nThe reply asks the user to choose.", 'DISAGREE\n"Which size do you want?" asks for a choice.'):
+    replies += [(QWEN, call_spec), (QWEN, {"content": "Nothing changed. Which size do you want?"}), (GEMMA, {"content": flag})]
+    assert respond("b", [], u) == "Nothing changed. Which size do you want?" and not replies
+assert any(e.action == "claim flag dropped" for e in u.log)
+print("ok: a reply that contradicts the tool reports is caught by meaning; an honest one passes")
+
+# Real runs 2026-12-20 (aeb82221, baac3509), as a pair: 'b' to lettered options never approves; 'yes' to
+# 'shall I approve?' still goes to the judge.
+from core.orchestrator import approve
+opts = Project(id="option-pick", path="part")
+opts.status.update(config="approved", tree="approved")
+offered = [{"role": "assistant", "content": "1. Safety factor: a) 3x: lighter; b) 4x (recommended): safer; c) 5x"},
+           {"role": "user", "content": "b"}]
+assert approve({"stage": "spec", "user_words": "b"}, offered, opts).startswith("Not approved: the user picked an option")
+assert opts.status["spec"] != "approved"
+asked = [{"role": "assistant", "content": "Shall I approve the spec?"}, {"role": "user", "content": "yes"}]
+assert not approve({"stage": "spec", "user_words": "yes"}, asked, opts).startswith("Not approved: the user picked")
+print("ok: picking an option answers it and never approves the stage")
 # "build cad model" with a spec to re-approve: no forced write_spec, and the reply says why nothing is built.
 w = Project(id="waits", path="part")
 w.status.update(config="approved", tree="approved", spec="needs_recheck")
@@ -273,3 +340,41 @@ replies += [(QWEN, {"content": "ok"})]
 respond("hello", [{"role": "user", "content": "[2ba34fe5] user -> orchestrator [ask] x"}, {"role": "assistant", "content": "?"}], lg)
 assert "2ba34fe5" not in json.dumps(sent[-1]["messages"])          # an old pasted log is not sent to the model
 print("ok: pasted log lines are asked about, never used as the user's words")
+
+# Real run 2026-12-16 (as a pair): a click with a digit, or a turn where a tool ran, gets no spec nudge; the
+# user's own number with no tool still does.
+sp = Project(id="spec-nudge", path="part")
+sp.status.update(config="approved", tree="approved", spec="approved")
+assert orchestrator._nudge("Please confirm.", set(), sp, "I picked the Concept 1 design.") is None
+assert orchestrator._nudge("Done.", {"write_cad"}, sp, "start the cad, size 200 mm") is None
+assert orchestrator._nudge("Sure.", set(), sp, "make the size limit 200 mm")[1] == "answered without write_spec in the spec stage"
+assert "at ANY stage, even after manufacturing" in orchestrator.ORCHESTRATOR and "write_spec FIRST, then write_cad" in orchestrator.ORCHESTRATOR
+print("ok: clicks and turns with a tool get no spec nudge; reshaping always goes to write_cad")
+
+# Real run 2026-12-20 (as a pair): questions only about fields that exist. A missing size limit or finish is
+# never listed as 'still missing'; a missing quantity is. The level rules say to ask nothing else.
+from core.levels import rules
+st = Project(id="never-asked", path="part")
+st.status.update(config="approved", tree="approved")
+st.sections["spec"] = {n: {"value": "x", "status": "given"} for n in Spec.model_fields}
+st.sections["spec"].update(size_limit={"status": "missing"}, finish={"status": "missing"})
+assert "Nothing missing" in orchestrator.design_status(st)
+st.sections["spec"]["quantity"] = {"status": "missing"}
+assert "Still missing: quantity." in orchestrator.design_status(st)
+assert "Ask ONLY about the fields the design status lists" in rules("Beginner")
+print("ok: only real, askable fields are asked about")
+
+# Real run 2026-12-21 (baac3509), as a pair: in the CAD stage "not L yet" with no tool call is sent back to call
+# write_cad; a plain question ("what material is it?") is answered without a tool.
+cadp = Project(id="cad-change", path="part")
+cadp.status.update(config="approved", tree="approved", spec="approved")
+ran = []
+orchestrator.RUN["write_cad"] = lambda args, conversation, project, level: ran.append(args) or "Model built."
+replies += [(QWEN, {"content": "The tool is still working on the L."}), (GEMMA, {"content": "YES\nasks for an L"}),
+            (QWEN, {"tool_calls": [{"function": {"name": "write_cad", "arguments": {"reason": "L", "mode": "change"}}}]}),
+            (QWEN, {"content": "Built a new model."})]
+respond("not L yet", [], cadp)
+assert ran and not replies and any(e.detail.startswith("the user asked to change") for e in cadp.log)
+replies += [(QWEN, {"content": "It is EN AW-2007."})]
+assert respond("what material is it?", [], cadp).startswith("It is EN AW-2007.") and not replies and len(ran) == 1
+print("ok: CAD-stage words that ask for a change reach write_cad; questions are just answered")

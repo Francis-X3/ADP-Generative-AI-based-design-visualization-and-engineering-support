@@ -28,3 +28,14 @@ assert check([leg], load, alu["strength_mpa"], alu["E_mpa"])[0]["uses"] == 0.11
 rows = check([Section("shelf leg", 40, 30, 5), leg], load, 17.5, 2000)
 assert rows[0]["section"] == "wall leg at the bend" and rows[1]["ok"]
 print("ok: bending stress, sag and needed thickness by hand formula, worst section first")
+
+# Review 2026-12-16 (as a pair): the sag is judged in cad.design with the method's limit (method_rules.csv):
+# the reviewer's 20 N at 200 mm on 20 x 6 mm PETG sags 74 mm (37 %); 20 x 20 mm sags far under 3 %.
+from core import data
+limit = data.rules("3D printing")["max_sag_ratio"]
+floppy, stiff = (check([Section("beam", 200, 20, t)], 20, 20, 2000)[0] for t in (6, 20))
+assert floppy["sag_mm"] > limit * floppy["lever_mm"] and stiff["sag_mm"] < limit * stiff["lever_mm"], (floppy, stiff)
+# Twisting is now computed, not skipped: a thin 30 x 2 mm plate twisted by 10 N at 50 mm fails, 30 x 10 holds.
+thin, thick = (check([Section("arm", 50, 30, t, kind="twist")], 10, 20, 2000)[0]["ok"] for t in (2, 10))
+assert not thin and thick
+print("ok: floppy beams are caught by the sag limit; twisting is checked")

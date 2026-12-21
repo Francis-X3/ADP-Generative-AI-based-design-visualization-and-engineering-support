@@ -10,8 +10,8 @@ from core import bom, configuration, data, tree
 from core.audit import audited
 from core.levels import DEFAULT, spec_rules
 from core.schemas import (PATCH_FORM, slips, Spec, reused_quotes, check, check_fields, design_load, merge, missing, parse, suggest_factor,
-                          to_confirm)
-from core.state import DEPENDS_ON, Project
+                          to_confirm, unstored)
+from core.state import DEPENDS_ON, NOT_NEEDED, Project
 
 # made_with may leave the choice open: the BOM compares all methods anyway.
 ANY_METHOD = re.compile(r"\b(any|all|every|open|compare)\b", re.IGNORECASE)
@@ -146,14 +146,26 @@ def _write_fields(section: str, form, by: str, project: Project) -> int:
     return before
 
 
+def _users_words(conversation: list[dict]) -> str:
+    """Everything the user typed, without the app's click messages."""
+    return "\n".join(m["content"] for m in conversation if m["role"] == "user" and not m["content"].startswith(APP_SAYS))
+
+
 def _report(section: str, form, before: int, conversation: list[dict], objections: list[str],
             project: Project) -> str:
     """The part of a report every form-filling specialist sends back to the orchestrator."""
     report = f"{section.capitalize()} written (design version {project.version})."
+    if project.version != before:       # finding 43: "updated with 4x" was true but looked unproven to the judge
+        report += f" This write changed the {section} (design version {before} -> {project.version})."
+    if section == "spec" and (lost := unstored(_users_words(conversation),
+                                               [project.sections["config"], project.sections["spec"]])):
+        report += (" These sentences of the user are in no field: " + " | ".join(f"'{s}'" for s in lost[:5]) +
+                   ". If one describes the part, tell the user in one line that it isn't stored yet and ask where it "
+                   "belongs; if none does, say nothing about them.")
     if project.version == before and len(conversation) > 1:      # checked by code: the answer changed nothing
         report += (f" Nothing in the {section} changed from the user's newest message. Don't ask the same "
                    "question again: tell the user what you understood and ask them to say it as the field needs.")
-    if todo := missing(form):
+    if todo := [f for f in missing(form) if f not in NOT_NEEDED.get(section, ())]:   # never asked for
         # Say WHAT is needed per field, so the orchestrator asks the right question instead of 'is this correct?'
         fields = type(form).model_fields
         report += (f" Still missing: {', '.join(todo)}. Ask the user about ALL of them in one message, as the "

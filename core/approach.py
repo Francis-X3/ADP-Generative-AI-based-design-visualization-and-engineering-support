@@ -5,7 +5,7 @@ set for the chosen print orientation, so the method check (piece B) runs on the 
 """
 from dataclasses import replace
 
-from core import bom
+from core import checks, bom
 from core.checks import Shape
 
 AXES = ("x", "y", "z")
@@ -46,7 +46,7 @@ def _print(shape: Shape) -> tuple[dict, Shape]:
 def _mill(shape: Shape, material: str) -> dict:
     """From the smallest stock that fits; each hole direction is one clamping (setup) on a 3-axis machine."""
     steps, why = [], []
-    if "EN AW-2007" in (material or "EN AW-2007") and (stock := bom.stock_profile(list(shape.size_mm))):
+    if checks._stock(material) and (stock := bom.stock_profile(list(shape.size_mm))):
         steps.append(f"saw {stock[2]:g} mm off the {stock[0]:g} x {stock[1]:g} mm aluminium profile")
         why.append("the smallest profile in stock that holds the part: least material to remove")
     else:

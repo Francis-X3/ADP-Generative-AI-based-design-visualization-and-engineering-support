@@ -14,9 +14,10 @@ LEVELS = {
         "ask": "Never ask an open question. For EVERY field still missing, in ONE message as a numbered list: "
                "give 2-3 concrete options, each with one plain line on why it matters for THIS part (what it "
                "changes: strength, weight, print time, cost), mark the one you recommend, and ask them to reply "
-               "with the option (user request 2026-12-16). Example item: '1. Wall thickness: a) 2 mm: light, "
-               "fine for a phone; b) 3 mm (recommended): survives drops; c) 4 mm: very stiff, heavier and slower "
-               "to print.' Never ask the user for forces, tolerances or hole patterns: offer them as options.",
+               "with the option (user request 2026-12-16). Form of one item (fill in from THIS part's spec, its "
+               "load, use and method; real run 2026-12-16: a fixed example was copied word for word, 'fine for a "
+               "phone' for a drone plate): '1. <field>: a) <value>: <what it does for this part>; b) <value> "
+               "(recommended): <why>; c) <value>: <the trade-off>'. Never ask the user for forces, tolerances or hole patterns: offer them as options.",
     },
     "Maker": {
         "talk": "The user builds things as a hobby. Give values with units and briefly explain your choices.",
@@ -41,9 +42,10 @@ DEFAULT = "Maker"
 SPEC = {
     "Beginner": "load_case: the user can't judge it. Choose the cases yourself from what the part is "
                 "(e.g. a bike holder: drop, vibration), status 'estimated', with a one-line plain reason. "
-                "key_dimensions: propose 1-2 yourself from the interfaces and the size, 'estimated'.",
+                "key_dimensions: propose 1-2 yourself from the interfaces (hole spacing, a bore), 'estimated'; "
+                "never the size limit's sides.",
     "Maker": "load_case: suggest cases from the menu for this part, 'estimated', until the user picks. "
-             "key_dimensions: 2-4 (e.g. hole spacing, tube bore, wall thickness); suggest typical values.",
+             "key_dimensions: 2-4 (e.g. hole spacing, tube bore, an outer size); suggest typical values.",
     "Engineer": "load_case: the user picks from the menu; only fill what they said. key_dimensions: 2 or "
                 "more exactly as the user gives them, with tolerance if given. Don't propose values.",
 }
@@ -57,4 +59,8 @@ def spec_rules(level: str) -> str:
 def rules(level: str) -> str:
     """The part of the orchestrator's instructions that depends on the user's level."""
     chosen = LEVELS.get(level, LEVELS[DEFAULT])
-    return f"User level: {level if level in LEVELS else DEFAULT}.\n{chosen['talk']}\nHow to ask: {chosen['ask']}"
+    return (f"User level: {level if level in LEVELS else DEFAULT}.\n{chosen['talk']}\nHow to ask: {chosen['ask']}\n"
+            # Real run 2026-12-20: wall thickness, surface finish, hole type and edge treatment were asked; no
+            # field stores them, so the answers were lost (and one answer was invented).
+            "Ask ONLY about the fields the design status lists as still missing or to confirm. Anything else "
+            "(a wall thickness, a hole type, an edge finish) has no field: the answer would be lost.")

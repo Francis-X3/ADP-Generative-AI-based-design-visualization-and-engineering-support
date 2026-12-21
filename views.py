@@ -8,7 +8,7 @@ import numpy as np
 
 import streamlit as st
 
-from core import data, drawing
+from core import data, drawing, howto, planner
 from core.cad import allowed as cad_allowed
 from core.state import Event, Project
 from core.schemas import interface_text
@@ -165,13 +165,47 @@ def show_bom(project: Project) -> str | None:
                 st.markdown(f"Material values for the strength check: stiffness **{v['E_mpa']:g} MPa**, "
                             f"strength **{v['strength_mpa']:g} MPa** :gray[({v['evidence']})]")
             details = [f"Machine: {row.get('machine')}", row.get("stock") and f"Stock: {row['stock']}",
+                       row.get("tolerance") and f"Tolerance: {row['tolerance']}",
                        f"Hardware: {row.get('hardware') or 'none'}",
                        f"Why: {row['reason']}. {row['rating_reason']}"]
             st.caption("  \n".join(d for d in details if d))
             if row["method"] != chosen and st.button(f"Use {row['method']}", key=f"use_{row['method']}",
                                                        disabled=st.session_state.get("busy", False)):
                 picked = row["method"]
+    show_howto(project)
     return picked
+
+
+def show_howto(project: Project) -> None:
+    """How to make it with the chosen method (2026-12-20): machines in order, then each step with its tool
+    and source. Code from the approved CAD and data/, no model; tools wait for the lab's tooling sheet."""
+    bom, part = project.sections["bom"], (project.sections["cad"].get("model") or {}).get("part")
+    if not bom.get("chosen_method") or not part:
+        return
+    try:
+        plan = howto.plan(project.sections["spec"], bom, part)
+    except Exception as error:          # a plan that can't be made must not hide the comparison above
+        st.warning(f"How to make it: no plan ({error})")
+        return
+    # The steps the user's own words ask for (core/planner.py): one model call per plan, kept for this session.
+    key, cache = json.dumps([project.id, plan], sort_keys=True), st.session_state.setdefault("howto_extra", {})
+    if key not in cache:
+        try:
+            with st.spinner("Checking the plan against your words..."):
+                cache[key] = planner.extra_steps(plan, project.sections["spec"], project)
+        except Exception as error:      # the code plan still shows; the extra steps are a check on top
+            st.caption(f"Extra steps from your words: not checked ({error})")
+            cache[key] = []
+    plan = planner.merge(plan, cache[key])
+    st.subheader(f"How to make it: {plan['quantity']} x {plan['method']} in {plan['material']}")
+    if len(plan["chain"]) > 1:
+        st.markdown(f"**{len(plan['chain'])} machines, in this order:** " + " → ".join(plan["chain"]))
+    st.table([{"step": i, "machine": s["machine"], "what": s["operation"], "tool": s["tool"], "from": s["source"]}
+              for i, s in enumerate(plan["steps"], 1)])
+    if plan["why"]:
+        st.caption("Why: " + "; ".join(plan["why"]))
+    for item in plan["open"]:
+        st.info(f"Open: {item}")
 
 
 def read_stl(path) -> tuple[np.ndarray, np.ndarray]:
@@ -227,6 +261,11 @@ def show_concepts(cad: dict, busy: bool = False) -> tuple[int, str] | None:
     picked, current = None, (cad.get("model") or {}).get("part")
     masses = [c["mass_g"] for c in cad["concepts"] if c.get("mass_g")]
     # Optional, a few seconds: the design decision in the user's words, kept with the model (2026-12-16).
+    if failed := cad.get("concepts_failed"):
+        st.warning(f"{len(failed)} of {len(failed) + len(cad['concepts'])} concepts found no shape that passes "
+                   "the checks. Ask for new concepts, or describe the shape you want.")
+        with st.expander("What did not fit"):
+            st.markdown("\n".join(f"- {f}" for f in failed))
     why = st.text_input("Why this one? Optional: type it, then press Pick under the concept", key="concept_why",
                         disabled=busy)
     for i, (col, c) in enumerate(zip(st.columns(len(cad["concepts"])), cad["concepts"])):

@@ -1,0 +1,5 @@
+name,value,source
+snap_mm,3,"a gap between two blocks up to this many mm is a slip, not a design idea: code closes it (rule of thumb, 2026-12-16)"
+concepts,3,"concept designs per round for the user to pick from (2026-12-16); at most as many as composer.STRUCTURES lists"
+side_by_side_length,0.5,"two boxes are one doubled bar if they overlap along their length by more than this share of the shorter (2026-12-14)"
+side_by_side_face,0.5,"... and share at least this share of the bigger face; an L or T shares only a strip (real run 2026-12-21)"

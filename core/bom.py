@@ -108,6 +108,29 @@ def stock_profile(size_mm: list[float]) -> tuple[float, float, float] | None:
     return p, q, c + SAW_ALLOWANCE_MM
 
 
+def tolerance(spec: dict, process: str, machine: str | None = None) -> str:
+    """The spec's tightest number tolerance against the method's machine precision (lab machine sheet, 2026-12-21:
+    mills about 0.01 mm, laser 0.1 mm). '' when the spec has no tolerance.
+    shortcut: fits like 'H7' need the ISO 286 tables, so they are named, not compared; add the table if fits come up."""
+    dims = [(d["name"], d["tolerance"]) for d in _value(spec, "key_dimensions") or [] if d.get("tolerance")]
+    nums = [(float(n), name, t) for name, t in dims if not re.match(r"^[A-Za-z]{1,2}\d", t.strip())
+            for n in re.findall(r"\d+(?:\.\d+)?", t) if float(n) > 0]
+    fits = [f"{name} {t}" for name, t in dims if re.match(r"^[A-Za-z]{1,2}\d", t.strip())]
+    lab = data.machines()
+    held = (lab.get(machine) or {}).get("precision_mm") or min(
+        (m["precision_mm"] for m in lab.values() if m["process"] == process and m["precision_mm"]), default=None)
+    out = []
+    if nums:
+        tight, name, t = min(nums)
+        out.append(f"tightest: {name} {t}; " + (f"the lab's {process} precision is not in the machine sheet: ask"
+                                                 if held is None else
+                                                 f"too tight for {process} (holds about {held:g} mm)" if tight < held
+                                                 else f"{process} holds about {held:g} mm: fine"))
+    if fits:
+        out.append(f"fits {', '.join(fits)}: check against ISO 286 with the lab")
+    return "; ".join(out)
+
+
 def compare(bom: Bom, spec: dict) -> list[dict]:
     """One row per method with numbers calculated by code: machine fit, stock, mass per piece."""
     rows = []
@@ -132,6 +155,7 @@ def compare(bom: Bom, spec: dict) -> list[dict]:
             stock = stock_profile(bom.part_size_mm)
             row["stock"] = (f"{stock[0]:g} x {stock[1]:g} mm profile, {stock[2]:g} mm long" if stock
                             else "no profile in stock is big enough")
+        row["tolerance"] = tolerance(spec, m.process, row["machine"])
         items = [(data.hardware()[h.item], h.quantity) for h in m.hardware if h.item in data.hardware()]
         row["hardware"] = ", ".join(f"{n} x {h['name']}" for h, n in items)
         row["hardware_g"] = round(sum(h["mass_g"] * n for h, n in items), 1)

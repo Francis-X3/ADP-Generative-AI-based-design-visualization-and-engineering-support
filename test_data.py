@@ -33,3 +33,35 @@ assert data.properties("EN AW-2007 (AlCuMgPb)", "milling")["E_mpa"] == 70000
 assert data.properties("unobtainium", "milling") is None
 assert all("not verified" in r["source"] or "by name" in r["source"] for r in data.reference())  # never sold as fact
 print("ok: material values per method, printed parts weaker across layers, every source marked")
+
+# Review 2026-12-16 (as a pair): material and method come from the same lab row ("PLA or milled aluminium" was
+# milled PLA); a material the user names within that row stays theirs.
+from core import data
+assert data.design_material("PLA or milled aluminium")[:2] == ("EN AW-2007", "milling")
+assert data.design_material("3D printing in ASA")[:2] == ("ASA", "3D printing")
+print("ok: material and method from the same row")
+
+# 2026-12-16 (as pairs): the words that name methods, finishes and materials come from data/words.csv.
+assert data.said("milled from aluminium", data.word_lists()["method"]["milling"])
+assert not data.said("a 3 millimetre wall", data.word_lists()["method"]["milling"])      # was a substring match
+assert data.find("powder coated in black") and all(r["process"] == "powder coating" for r in data.find("powder coated in black"))
+assert data.design_material("made by powder bed fusion")[3] is False        # 'powder' alone is no coating, no method
+assert data.design_material("printed")[:2] == ("PETG", "3D printing")       # default material from method_rules.csv
+assert data.setting("snap_mm") == 3 and data.setting("concepts") == 3
+print("ok: method, finish and material words, default materials and settings come from the CSV files")
+
+# 2026-12-21 (as a pair): a family name ('aluminium') is the lab's alloy when the lab stocks one for the method;
+# with two in stock the user decides, and the CAD keeps the family's safe low values meanwhile.
+from core import data
+assert data.design_material("milled aluminium")[:2] == ("EN AW-2007", "milling")
+real_ref, real_mat = data.reference, data.materials
+extra = {"material": "EN AW-6082", "density_g_cm3": 2.7, "E_mpa": 70000.0, "strength_mpa": 250.0,
+         "across_layers": None, "source": "test", "as_of": "2026-12", "family": ""}
+data.reference = lambda: real_ref() + [extra]
+data.materials = lambda: real_mat() + [dict(real_mat()[0], material="Aluminium Alloy EN AW-6082")]
+try:
+    material, process, why, _ = data.design_material("milled aluminium")
+    assert material == "Aluminium" and "EN AW-2007, EN AW-6082" in why and "until the user says which" in why, why
+finally:
+    data.reference, data.materials = real_ref, real_mat
+print("ok: a family name becomes the lab's one alloy; with several, the user is asked")
